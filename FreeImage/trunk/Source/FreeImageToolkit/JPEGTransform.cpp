@@ -60,14 +60,15 @@ ls_jpeg_error_exit (j_common_ptr cinfo) {
 	// always display the message
 	(*cinfo->err->output_message)(cinfo);
 
-	// allow JPEG with a premature end of file
-	if((cinfo)->err->msg_parm.i[0] != 13) {
+	// Never return: libjpeg carries on after error_exit as if the error had
+	// not happened, with the state it failed to set up (a zero block size, for
+	// example). A premature end of file is a warning (JWRN_JPEG_EOF), which
+	// does not come here.
 
-		// let the memory manager delete any temp files before we die
-		jpeg_destroy(cinfo);
+	// let the memory manager delete any temp files before we die
+	jpeg_destroy(cinfo);
 
-		throw FIF_JPEG;
-	}
+	throw FIF_JPEG;
 }
 
 /**

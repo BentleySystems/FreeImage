@@ -25,7 +25,12 @@
 
 /// Initialize and normalize a rational number
 void FIRational::initialize(LONG n, LONG d) {
-	if(d) {
+	// The most negative LONG has no positive counterpart: normalizing it would
+	// negate it, and gcd, truncate and isInteger cannot divide it by -1.
+	// Values come straight from files (a RATIONAL's 0x80000000 is LONG_MIN), so
+	// treat such a fraction as undefined, like a zero denominator.
+	const LONG long_min = (LONG)0x80000000;
+	if(d && n != long_min && d != long_min) {
 		_numerator = n;
 		_denominator = d;
 		// normalize rational
@@ -49,6 +54,12 @@ FIRational::FIRational(LONG n, LONG d) {
 
 /// Constructor with FITAG
 FIRational::FIRational(const FITAG *tag) {
+	_numerator = 0;
+	_denominator = 0;
+	// a tag of another type, or with no value, stays undefined (0/0)
+	if(!FreeImage_GetTagValue((FITAG*)tag) || (FreeImage_GetTagLength((FITAG*)tag) < 2 * sizeof(DWORD))) {
+		return;
+	}
 	switch(FreeImage_GetTagType((FITAG*)tag)) {
 		case FIDT_RATIONAL:		// 64-bit unsigned fraction 
 		{

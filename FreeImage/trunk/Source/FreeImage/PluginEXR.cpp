@@ -394,10 +394,14 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			Imf::Array2D<Imf::Rgba> chunk(chunk_size, width);
 			while (dw.min.y <= dw.max.y) {
 				// read a chunk
-				rgbaFile.setFrameBuffer (&chunk[0][0] - dw.min.x - dw.min.y * width, 1, width);
+				// The chunk's first row is dw.min.y: OpenEXR addresses pixel (x, y) at
+				// base + y * width + x in 64 bits, so the origin must be computed in 64 bits
+				// too: the data window may start far from 0.
+				const ptrdiff_t origin = (ptrdiff_t)dw.min.x + (ptrdiff_t)dw.min.y * width;
+				rgbaFile.setFrameBuffer (&chunk[0][0] - origin, 1, width);
 				rgbaFile.readPixels (dw.min.y, MIN(dw.min.y + chunk_size - 1, dw.max.y));
-				// fill the dib
-				const int y_max = ((dw.max.y - dw.min.y) <= chunk_size) ? (dw.max.y - dw.min.y) : chunk_size;
+				// fill the dib with the rows just read (the last chunk has max - min + 1)
+				const int y_max = MIN(dw.max.y - dw.min.y + 1, chunk_size);
 				for(int y = 0; y < y_max; y++) {
 					FIRGBF *pixel = (FIRGBF*)scanline;
 					const Imf::Rgba *half_rgba = chunk[y];

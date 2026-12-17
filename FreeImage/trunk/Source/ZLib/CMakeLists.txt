@@ -3,7 +3,7 @@ set(CMAKE_ALLOW_LOOSE_LOOP_CONSTRUCTS ON)
 
 project(zlib C)
 
-set(VERSION "1.3.2")
+set(VERSION "1.4")
 
 option(ZLIB_BUILD_EXAMPLES "Enable Zlib Examples" ON)
 

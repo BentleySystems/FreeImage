@@ -1280,7 +1280,9 @@ FindLoadMethod(TIFF *tif, FREE_IMAGE_TYPE image_type, int flags) {
 			// When samplesperpixel = 2 and bitspersample = 8, set the image as a
 			// 8-bit indexed image + 8-bit alpha layer image
 			// and convert to a 8-bit image with a transparency table
-			if((samplesperpixel > 1) && (bitspersample == 8)) {
+			// The 8-bit + alpha loader fills an 8-bit FIT_BITMAP; other sample
+			// formats go through the generic loader.
+			if((samplesperpixel > 1) && (bitspersample == 8) && (image_type == FIT_BITMAP)) {
 				loadMethod = LoadAs8BitTrns;
 			} else {
 				loadMethod = LoadAsGenericStrip;
@@ -1514,28 +1516,14 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			// RGB[A] loading using the TIFFReadRGBAImage() API
 			// ---------------------------------------------------------------------------------
 
-			BOOL has_alpha = FALSE;   
+			BOOL has_alpha = FALSE;
 
-			// Read the whole image into one big RGBA buffer and then 
+			// Read the whole image into one big RGBA buffer and then
 			// convert it to a DIB. This is using the traditional
 			// TIFFReadRGBAImage() API that we trust.
-			
+
 			uint32_t *raster = NULL;
 
-			if(!header_only) {
-
-				raster = (uint32_t*)_TIFFmalloc(width * height * sizeof(uint32_t));
-				if (raster == NULL) {
-					throw FI_MSG_ERROR_MEMORY;
-				}
-
-				// read the image in one chunk into an RGBA array
-
-				if (!TIFFReadRGBAImage(tif, width, height, raster, 1)) {
-					_TIFFfree(raster);
-					throw FI_MSG_ERROR_UNSUPPORTED_FORMAT;
-				}
-			}
 			// TIFFReadRGBAImage always deliveres 3 or 4 samples per pixel images
 			// (RGB or RGBA, see below). Cut-off possibly present channels (additional 
 			// alpha channels) from e.g. Photoshop. Any CMYK(A..) is now treated as RGB,
@@ -1553,20 +1541,36 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 				samplesperpixel = 3;
 			}
 
+			// The bitmap is created before the raster, so an image too large for a
+			// bitmap is refused before the raster is allocated.
 			dib = CreateImageType(header_only, image_type, width, height, bitspersample, samplesperpixel);
 			if (dib == NULL) {
-				// free the raster pointer and output an error if allocation failed
-				if(raster) {
-					_TIFFfree(raster);
-				}
 				throw FI_MSG_ERROR_DIB_MEMORY;
 			}
-			
+
 			// fill in the resolution (english or universal)
 
 			ReadResolution(tif, dib);
 
 			if(!header_only) {
+
+				// libtiff fills width x height pixels of the raster: size it in size_t,
+				// so that it holds every pixel whatever the dimensions.
+				const size_t pixel_count = (size_t)width * height;
+				if (pixel_count > (size_t)-1 / sizeof(uint32_t)) {
+					throw FI_MSG_ERROR_DIB_MEMORY;
+				}
+				raster = (uint32_t*)_TIFFmalloc((tmsize_t)(pixel_count * sizeof(uint32_t)));
+				if (raster == NULL) {
+					throw FI_MSG_ERROR_MEMORY;
+				}
+
+				// read the image in one chunk into an RGBA array
+
+				if (!TIFFReadRGBAImage(tif, width, height, raster, 1)) {
+					_TIFFfree(raster);
+					throw FI_MSG_ERROR_UNSUPPORTED_FORMAT;
+				}
 
 				// read the raster lines and save them in the DIB
 				// with RGB mode, we have to change the order of the 3 samples RGB
@@ -1685,7 +1689,9 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 							trns[ b[0] ] = b[1];
 
 							p++;
-							b += dst_spp;
+							// step over every sample of the file's pixel, not
+							// only the two that are kept
+							b += samplesperpixel;
 						} 
 						bits -= dst_pitch;
 					}
@@ -1816,9 +1822,18 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 				}
 
 				if(planar_config == PLANARCONFIG_CONTIG) {
-					
+
+					// Each pixel is copied with the bitmap's pixel size, which comes from the
+					// sample format and can be wider than the file's (3 x 16-bit float samples
+					// load as FIT_RGBF): the pixel layouts must match.
+					if (src_line != dst_line && dibBpp > srcBpp) {
+						free(buf);
+						FreeImage_Unload(alpha);
+						throw "Unsupported CMYK sample layout";
+					}
+
 					// - loop for strip blocks -
-					
+
 					for (uint32_t y = 0; y < height; y += rowsperstrip) {
 						const int32_t strips = (y + rowsperstrip > height ? height - y : rowsperstrip);
 
@@ -1876,6 +1891,15 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 				
 				}
 				else if(planar_config == PLANARCONFIG_SEPARATE) {
+
+					// Each plane sample is copied with the bitmap's sample size (Bpc), which comes
+					// from the sample format: it must be the file's, so that each copy stays
+					// within the plane's line.
+					if (Bpc * 8 != bitspersample) {
+						free(buf);
+						FreeImage_Unload(alpha);
+						throw "Unsupported CMYK sample layout";
+					}
 
 					// same guard as the generic separate-plane loader (CVE-2024-28566)
 					if (Bpc == 0 || (unsigned)chCount * Bpc > dibBpp || (alpha && Bpc > alpha_Bpp)) {
@@ -2169,7 +2193,15 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			// read the tiff lines and save them in the DIB
 
 			if(planar_config == PLANARCONFIG_CONTIG && !header_only) {
-				
+
+				// Each tile row is copied at its offset in the file's row, so the file's row
+				// must fit in the bitmap's. It does not when the file pixel is wider than the
+				// bitmap pixel (the bitmap type comes from the sample format, e.g. two float
+				// samples load as FIT_FLOAT); such layouts are not supported.
+				if ((tmsize_t)TIFFScanlineSize(tif) > (tmsize_t)FreeImage_GetLine(dib)) {
+					throw "Unsupported tiled TIFF sample layout";
+				}
+
 				// get the maximum number of bytes required to contain a tile
 				tmsize_t tileSize = TIFFTileSize(tif);
 
@@ -2238,7 +2270,15 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			if (!TIFFGetField(tif, TIFFTAG_STONITS, &stonits)) {
 				stonits = 1;
 			}
-			
+
+			// The decoder returns 3 floats (XYZ) per pixel and tiff_ConvertLineXYZToRGB
+			// writes one FIRGBF per pixel. The DIB type and the scanline size come from
+			// the file's sample tags, so both must describe 3 x 32-bit float samples.
+			if (image_type != FIT_RGBF || samplesperpixel != 3
+				|| TIFFScanlineSize(tif) < (tmsize_t)width * 3 * (tmsize_t)sizeof(float)) {
+				throw "Unsupported LogLuv sample layout";
+			}
+
 			// create a new DIB
 			dib = CreateImageType(header_only, image_type, width, height, bitspersample, samplesperpixel);
 			if (dib == NULL) {

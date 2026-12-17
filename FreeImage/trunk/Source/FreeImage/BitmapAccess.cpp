@@ -706,7 +706,12 @@ FreeImage_GetColorType(FIBITMAP *dib) {
 				// 16-bit greyscale TIF can be either FIC_MINISBLACK (the most common case) or FIC_MINISWHITE
 				// you can check this using EXIF_MAIN metadata
 				FITAG *photometricTag = NULL;
-				if(FreeImage_GetMetadata(FIMD_EXIF_MAIN, dib, "PhotometricInterpretation", &photometricTag)) {
+				// the tag comes from the file (or a converted copy of another
+				// image's metadata), so use it only if it holds a SHORT
+				if(FreeImage_GetMetadata(FIMD_EXIF_MAIN, dib, "PhotometricInterpretation", &photometricTag)
+					&& (FreeImage_GetTagType(photometricTag) == FIDT_SHORT)
+					&& (FreeImage_GetTagLength(photometricTag) >= sizeof(short))
+					&& (FreeImage_GetTagValue(photometricTag) != NULL)) {
 					const short *value = (short*)FreeImage_GetTagValue(photometricTag);
 					// PHOTOMETRIC_MINISWHITE = 0 => min value is white
 					// PHOTOMETRIC_MINISBLACK = 1 => min value is black
@@ -1212,7 +1217,9 @@ FreeImage_FindFirstMetadata(FREE_IMAGE_MDMODEL model, FIBITMAP *dib, FITAG **tag
 	if( (*metadata).find(model) != (*metadata).end() ) {
 		tagmap = (*metadata)[model];
 	}
-	if(tagmap) {
+	// A model can exist with no tags (its last tag was removed): there is no
+	// first tag to return, and begin() would be end().
+	if(tagmap && !tagmap->empty()) {
 		// allocate a handle
 		FIMETADATA 	*handle = (FIMETADATA *)malloc(sizeof(FIMETADATA));
 		if(handle) {
@@ -1362,12 +1369,6 @@ FreeImage_SetMetadata(FREE_IMAGE_MDMODEL model, FIBITMAP *dib, const char *key, 
 			return TRUE;
 		}
 
-		if(!tagmap) {
-			// this model, doesn't exist: create it 
-			tagmap = new(std::nothrow) TAGMAP();
-			(*metadata)[model] = tagmap;
-		}
-		
 		if(tag) {
 			// first check the tag
 			if(FreeImage_GetTagKey(tag) == NULL) {
@@ -1380,6 +1381,20 @@ FreeImage_SetMetadata(FREE_IMAGE_MDMODEL model, FIBITMAP *dib, const char *key, 
 				FreeImage_OutputMessageProc(FIF_UNKNOWN, "Invalid data count for tag '%s'", key);
 				return FALSE;
 			}
+		}
+
+		// Create the model only once the tag is known to be valid: a rejected
+		// tag must not leave an empty model behind.
+		if(!tagmap) {
+			// this model, doesn't exist: create it 
+			tagmap = new(std::nothrow) TAGMAP();
+			if(!tagmap) {
+				return FALSE;
+			}
+			(*metadata)[model] = tagmap;
+		}
+
+		if(tag) {
 
 			// fill the tag ID if possible and if it's needed
 			TagLib& tag_lib = TagLib::instance();

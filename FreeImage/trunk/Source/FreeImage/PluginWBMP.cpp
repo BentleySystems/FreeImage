@@ -112,14 +112,17 @@ multiByteRead(FreeImageIO *io, fi_handle handle) {
 static void
 multiByteWrite(FreeImageIO *io, fi_handle handle, DWORD In) {
 	BYTE Out, k = 1;
-  
-	while (In & (0x7F << 7*k))
+
+	// k = the number of 7-bit groups. Count up to the highest non-zero group:
+	// stopping at the first zero group (as this did) dropped the groups above
+	// it, so 16384 was written as 0 and 49160 as 8. A DWORD has 5 groups.
+	while ((k < 5) && ((In >> (7*k)) != 0))
 		k++;
-  
+
 	while (k > 1) {
 		k--;
 
-		Out = (BYTE)(0x80 | (In >> 7*k) & 0xFF);
+		Out = (BYTE)(0x80 | ((In >> (7*k)) & 0x7F));
 
 		io->write_proc(&Out, 1, 1, handle);
 	}
@@ -244,16 +247,22 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 
 			// FixHeaderField
 
-			io->read_proc(&header.FixHeaderField, 1, 1, handle);
+			if (io->read_proc(&header.FixHeaderField, 1, 1, handle) != 1) {
+				throw FI_MSG_ERROR_PARSING;
+			}
 
 			// ExtHeaderFields
 			// 1 = more will follow, 0 = last octet
+			// A failed read must end the loop: the continuation bit of the
+			// previous octet would otherwise stay set at end of file.
 
 			if (header.FixHeaderField & 0x80) {
 				header.ExtHeaderFields = 0x80;
 
 				while(header.ExtHeaderFields & 0x80) {
-					io->read_proc(&header.ExtHeaderFields, 1, 1, handle);
+					if (io->read_proc(&header.ExtHeaderFields, 1, 1, handle) != 1) {
+						throw FI_MSG_ERROR_PARSING;
+					}
 
 					readExtHeader(io, handle, header.ExtHeaderFields);
 				}
@@ -279,13 +288,20 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 
 			// read the bitmap data
 			
-			int line = FreeImage_GetLine(dib);
+			// Truncated pixel data leaves the remaining (zeroed) pixels as they are;
+			// stop at end of file instead of failing one read per byte.
 
-			for (y = 0; y < height; y++) {
+			int line = FreeImage_GetLine(dib);
+			BOOL eof = FALSE;
+
+			for (y = 0; y < height && !eof; y++) {
 				bits = FreeImage_GetScanLine(dib, height - 1 - y);
 
 				for (x = 0; x < line; x++) {
-					io->read_proc(&bits[x], 1, 1, handle);
+					if (io->read_proc(&bits[x], 1, 1, handle) != 1) {
+						eof = TRUE;
+						break;
+					}
 				}
 			}
 

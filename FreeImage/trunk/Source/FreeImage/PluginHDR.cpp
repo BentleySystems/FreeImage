@@ -124,13 +124,15 @@ rgbe_Error(rgbe_error_code error_code, const char *msg) {
 }
 
 /**
-Get a line from a ASCII io stream
+Get a line from a ASCII io stream.
+The last byte of the buffer is reserved for the terminating NUL: callers parse
+the line with strcmp and sscanf. A line that does not fit is an error.
 */
-static BOOL 
+static BOOL
 rgbe_GetLine(FreeImageIO *io, fi_handle handle, char *buffer, int length) {
 	int i;
 	memset(buffer, 0, length);
-	for(i = 0; i < length; i++) {
+	for(i = 0; i < length - 1; i++) {
 		if (!io->read_proc(&buffer[i], 1, 1, handle)) {
 			return FALSE;
 		}
@@ -138,8 +140,8 @@ rgbe_GetLine(FreeImageIO *io, fi_handle handle, char *buffer, int length) {
 			break;
 		}
 	}
-	
-	return (i < length) ? TRUE : FALSE;
+
+	return (i < length - 1) ? TRUE : FALSE;
 }
 
 /**
@@ -370,7 +372,8 @@ rgbe_ReadPixels(FreeImageIO *io, fi_handle handle, FIRGBF *data, unsigned numpix
   BYTE rgbe[4];
 
   for(unsigned x = 0; x < numpixels; x++) {
-	if(io->read_proc(rgbe, 1, sizeof(rgbe), handle) < 1) {
+	// read_proc returns the number of bytes read: a short read is an error
+	if(io->read_proc(rgbe, 1, sizeof(rgbe), handle) != sizeof(rgbe)) {
 		return rgbe_Error(rgbe_read_error, NULL);
 	}
 	rgbe_RGBEToFloat(&data[x], rgbe);
@@ -411,7 +414,8 @@ rgbe_ReadPixels_RLE(FreeImageIO *io, fi_handle handle, FIRGBF *data, int scanlin
 	scanline_buffer = NULL;
 	// read in each successive scanline 
 	while(num_scanlines > 0) {
-		if(io->read_proc(rgbe, 1, sizeof(rgbe), handle) < 1) {
+		// read_proc returns the number of bytes read: a short read is an error
+		if(io->read_proc(rgbe, 1, sizeof(rgbe), handle) != sizeof(rgbe)) {
 			free(scanline_buffer);
 			return rgbe_Error(rgbe_read_error,NULL);
 		}
@@ -438,7 +442,7 @@ rgbe_ReadPixels_RLE(FreeImageIO *io, fi_handle handle, FIRGBF *data, int scanlin
 		for(i = 0; i < 4; i++) {
 			ptr_end = &scanline_buffer[(i+1)*scanline_width];
 			while(ptr < ptr_end) {
-				if(io->read_proc(buf, 1, 2 * sizeof(BYTE), handle) < 1) {
+				if(io->read_proc(buf, 1, 2 * sizeof(BYTE), handle) != 2 * sizeof(BYTE)) {
 					free(scanline_buffer);
 					return rgbe_Error(rgbe_read_error, NULL);
 				}
@@ -462,7 +466,7 @@ rgbe_ReadPixels_RLE(FreeImageIO *io, fi_handle handle, FIRGBF *data, int scanlin
 					}
 					*ptr++ = buf[1];
 					if(--count > 0) {
-						if(io->read_proc(ptr, 1, sizeof(BYTE) * count, handle) < 1) {
+						if(io->read_proc(ptr, 1, sizeof(BYTE) * count, handle) != (unsigned)(sizeof(BYTE) * count)) {
 							free(scanline_buffer);
 							return rgbe_Error(rgbe_read_error, NULL);
 						}

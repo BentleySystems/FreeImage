@@ -375,6 +375,10 @@ FreeImage_Dither(FIBITMAP *dib, FREE_IMAGE_DITHER algorithm) {
 	if(input != dib) {
 		FreeImage_Unload(input);
 	}
+	if(NULL == dib8) {
+		// unknown algorithm, or out of memory
+		return NULL;
+	}
 
 	// Build a greyscale palette (needed by threshold)
 	RGBQUAD *grey_pal = FreeImage_GetPalette(dib8);

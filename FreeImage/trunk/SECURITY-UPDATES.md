@@ -17,7 +17,7 @@ msbuild FreeImage.2026.vcxproj /p:Configuration=Release /p:Platform=x64
 ## Image Format Support
 
 All 37 FreeImage format IDs remain registered, so the `FREE_IMAGE_FORMAT`
-values and the ABI are unchanged. Twenty-two format ids are **disabled** to
+values and the ABI are unchanged. Twenty-four format ids are **disabled** to
 reduce attack surface: their decoders accounted for several CVEs or had no
 valid-input tests. The formats this fork targets are JPEG, PNG, HDR, EXR, TIFF,
 BMP, TGA and J2K for loading and saving. For every disabled format `FreeImage_Load` returns
@@ -25,10 +25,12 @@ BMP, TGA and J2K for loading and saving. For every disabled format `FreeImage_Lo
 (`FreeImage_FIFSupportsReading`, `...Writing`, `...ExportBPP`, `...ExportType`,
 `...ICCProfiles`, `...NoPixels`) reports unsupported. Four of them (PSD, RAS,
 XBM, XPM) are recognition-only: `FreeImage_GetFileType` can still identify
-these files. The other eighteen (KOALA, IFF, MNG, PCD, CUT, FAXG3, SGI, PICT,
-PBM, PBMRAW, PGM, PGMRAW, PPM, PPMRAW, PFM, PCX, DDS, ICO) are switched off in
-`FreeImage_Initialise` and are not recognised at all, so content detection
-never routes a file to them.
+these files. RAW was removed together with its LibRaw decoder, and JPEG XR
+(JXR) together with its jxrlib codec; their plugin slots are placeholders that
+are always disabled. The other eighteen (KOALA, IFF, MNG, PCD, CUT, FAXG3, SGI,
+PICT, PBM, PBMRAW, PGM, PGMRAW, PPM, PPMRAW, PFM, PCX, DDS, ICO) had their
+decoder and encoder source deleted from the build and are not recognised at
+all, so content detection never routes a file to them.
 
 | FIF | Constant | Format | Extensions | Read | Write | Status |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,9 +68,9 @@ never routes a file to them.
 | 31 | `FIF_JP2` | JPEG-2000 File Format | .jp2 | Yes | Yes | Enabled |
 | 32 | `FIF_PFM` | Portable floatmap | .pfm | No | No | **Disabled** |
 | 33 | `FIF_PICT` | Macintosh PICT | .pct, .pict, .pic | No | No | **Disabled** |
-| 34 | `FIF_RAW` | RAW camera image | .3fr, .arw, .cr2, .dng, .nef, ... (see `PluginRAW.cpp`) | Yes | No | Enabled |
+| 34 | `FIF_RAW` | RAW camera image (removed) | none | No | No | **Removed** (LibRaw deleted; placeholder keeps the slot so later FIF values are unchanged) |
 | 35 | `FIF_WEBP` | Google WebP image format | .webp | Yes | Yes | Enabled |
-| 36 | `FIF_JXR` | JPEG XR image format | .jxr, .wdp, .hdp | Yes | Yes | Enabled |
+| 36 | `FIF_JXR` | JPEG XR image format (removed) | none | No | No | **Removed** (jxrlib deleted; placeholder keeps the slot) |
 
 Read and Write reflect whether the plugin wires a loader or saver. That is what
 `FreeImage_FIFSupportsReading` / `FreeImage_FIFSupportsWriting` report. The
@@ -82,12 +84,14 @@ Disabled formats:
 | RAS | Stubbed, then made recognition-only | Signature check |
 | XBM | Stubbed, then made recognition-only | Signature check |
 | XPM | Stubbed, then made recognition-only | Signature check |
-| KOALA, IFF/LBM, MNG, PCD, CUT, FAXG3, SGI, PICT, PBM/PGM/PPM (ASCII and raw), PFM, PCX, DDS, ICO | Switched off in `FreeImage_Initialise` (`DisableLegacyCodecs`, `Source/FreeImage/Plugin.cpp`) | The decoder source is still compiled, but nothing can reach it: the plugin is disabled and its load, save and capability entry points are removed |
+| RAW | LibRaw (`Source/LibRawLite`) and the decoder deleted | `PluginRemoved.cpp` holds a placeholder that only reserves `FIF_RAW` (34); it has no load, save or validate entry points and is always disabled, so TIFF-signature camera files are no longer rerouted to it |
+| JXR | jxrlib (`Source/LibJXR`) and the codec deleted | `PluginRemoved.cpp` holds a placeholder that only reserves `FIF_JXR` (36), always disabled |
+| KOALA, IFF/LBM, MNG, PCD, CUT, FAXG3, SGI, PICT, PBM/PGM/PPM (ASCII and raw), PFM, PCX, DDS, ICO | Source deleted; switched off in `FreeImage_Initialise` (`DisableRemovedCodecs`, `Source/FreeImage/Plugin.cpp`) | Nothing: `PluginRemoved.cpp` only reserves each plugin slot, with no load, save, validate or capability entry points, and `FreeImage_SetPluginEnabled` refuses to enable it |
 
 Re-enabling PSD, RAS, XBM or XPM would bring back removed code paths, and the
-CVEs listed for them would need to be reopened. The eighteen switched-off
-format ids can be kept by building with `FREEIMAGE_KEEP_LEGACY_CODECS` defined;
-the `HARDEN-LEGACY-*` cases then fail, by design.
+CVEs listed for them would need to be reopened. The removed codecs cannot be
+restored by a build option (`FREEIMAGE_KEEP_LEGACY_CODECS` no longer exists);
+bringing one back means restoring its source from Git history.
 
 ## Security Fixes and CVE Regression Tests
 
@@ -95,37 +99,40 @@ The regression tests in `TestAPI/testCVEs.cpp` cover the publicly listed
 FreeImage CVEs that NVD maps to FreeImage, plus hardening, format-validation
 and rotation cases.
 
-The Windows test harness contains **208 cases**: 105 cover the 53 CVE
-identifiers (91 fixture cases and 14 generated cases), 43 are hardening
-regressions (18 of them pin the switched-off codecs), 45 are
+The Windows test harness contains **292 cases**: 103 cover 51 of the 53 CVE
+identifiers (89 fixture cases and 14 generated cases; CVE-2021-40262 (RAW) and
+CVE-2019-12212 (JXR) have no test because their code was removed), 137 are
+hardening regressions (20 of them pin the removed codecs), 37 are
 format-validation cases, and 15 cover rotation. Passing tests do not
 by themselves establish remediation.
 
 The format tests (`TestAPI/testFormats.cpp`)
 cover pixel round trips, palettes and transparency, header-only loads, TIFF
-multipage editing, and real-world JPEG/RAW decoding and metadata. They use
+multipage editing, and real-world JPEG decoding and metadata. They use
 explicit checks in Release and isolated workers with per-case timeouts. Most
 inputs are generated. Some cases need input files that are not distributed with
 this repository (see below) and are reported as `[SKIP]`. These are correctness
 regressions, not additional CVE identifiers.
 
-Thirteen CVEs are classified **Removed** because their affected code was in a
+Fifteen CVEs are classified **Removed** because their affected code was in a
 disabled format:
 - XPM: CVE-2016-5684, CVE-2024-31570
 - XBM: CVE-2024-28583
 - RAS: CVE-2024-28578 (RAS samples), CVE-2024-28580
 - PSD: CVE-2020-24294, CVE-2020-24295, CVE-2024-28565, CVE-2025-65803
-- PCX: CVE-2015-0852 (switched off; the decoder source and its fix are still compiled)
-- DDS: CVE-2020-21428 (switched off)
-- PFM: CVE-2020-22524 (switched off)
-- ICO: CVE-2020-24292 (switched off; the decoder source and its fix are still compiled)
+- PCX: CVE-2015-0852 (decoder source deleted)
+- DDS: CVE-2020-21428 (decoder source deleted)
+- RAW: CVE-2021-40262 (codec and LibRaw removed from the build); the LibRaw advisory CVE-2015-3885 also no longer applies
+- PFM: CVE-2020-22524 (decoder source deleted)
+- JXR: CVE-2019-12212 (codec and jxrlib removed from the build)
+- ICO: CVE-2020-24292 (decoder source deleted)
 
 CVE-2020-24293 is *not* closed by the PSD removal: its code is still reachable
 through TIFF Photoshop resources and was fixed there.
 
 **Test inputs not distributed here.** The third-party proof-of-concept files
-(`TestAPI/POCFiles`, the CVE-2023-47992..47997 samples) and the two real-world
-camera samples are omitted. Every case that needs one reports `[SKIP]` and the
+(`TestAPI/POCFiles`, the CVE-2023-47992..47997 samples) and the real-world
+camera sample are omitted. Every case that needs one reports `[SKIP]` and the
 summary shows a skipped count; cases that generate their input run in full.
 To run the complete set, obtain the files separately and place them under
 `TestAPI` using the names in `TestAPI/testCVEs.cpp`.
@@ -162,7 +169,15 @@ Debug suite has one known HDR assertion failure.
 
 ## Bundled Dependency Updates
 
-Zlib sources and headers were updated to 1.3.2 on 2026-10-09 from
+Zlib sources, headers and documentation were updated from 1.3.2 to 1.4 on
+2026-11-13 from https://zlib.net/zlib-1.4.tar.gz. The archive SHA-256 is
+`02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584`, which
+matches the checksum published on zlib.net. The Visual Studio project and the
+retained build scripts are unchanged apart from the version strings in
+`CMakeLists.txt` and `Makefile.in`; the upstream 1.4 CMake rewrite, `contrib`,
+tests, examples and platform directories are not imported.
+
+Earlier update: Zlib sources and headers were updated to 1.3.2 on 2026-10-09 from
 https://zlib.net/fossils/zlib-1.3.2.tar.gz.
 The archive SHA-256 is
 `bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16`.
@@ -205,6 +220,9 @@ exclusions retained. Visual Studio projects and embedded build scripts are
 preserved; explicit configure-script version strings are updated. Standalone
 upstream tools and build infrastructure are not imported.
 
+LibRaw (`Source/LibRawLite`) was removed on 2026-11-13 together with camera RAW
+support: `FIF_RAW` is now a placeholder slot, and the TIFF-to-RAW revalidation
+in `FreeImage_GetFileTypeFromHandle` is gone. Historical note:
 LibRawLite sources and headers were updated from LibRaw 0.21.2 to 0.22.2
 on 2026-10-09 from https://www.libraw.org/data/LibRaw-0.22.2.tar.gz.
 The archive SHA-256 is
@@ -262,7 +280,11 @@ headers. They are not build or CI prerequisites. See
 update procedure. The EXR plugin uses the current stream API and checked
 slice-origin calculations, including negative-origin data windows.
 
-JPEG XR was reviewed against the mirror's latest published tag v2019.10.9:
+JPEG XR support was removed on 2026-11-13: `Source/LibJXR` (the
+FreeImage-patched jxrlib 1.2) and `PluginJXR.cpp` are deleted, and
+`PluginRemoved.cpp` only reserves the `FIF_JXR` slot. jxrlib has no maintained
+upstream release. Historical note: JPEG XR was reviewed against the mirror's
+latest published tag v2019.10.9:
 https://codeload.github.com/4creators/jxrlib/tar.gz/refs/tags/v2019.10.9.
 Archive SHA-256:
 `555c006e27c5cb66f99c05dcbb2feb197199ca9018dbd06d3467d37cd29a79cd`.

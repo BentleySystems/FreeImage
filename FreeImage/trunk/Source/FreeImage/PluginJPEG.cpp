@@ -678,10 +678,8 @@ jpeg_read_jfxx(FIBITMAP *dib, const BYTE *dataptr, unsigned int datalen) {
 	switch(type) {
 		case JFXX_TYPE_JPEG:
 		{
-			// load the thumbnail
-			FIMEMORY* hmem = FreeImage_OpenMemory(const_cast<BYTE*>(data), remaining);
-			FIBITMAP* thumbnail = FreeImage_LoadFromMemory(FIF_JPEG, hmem);
-			FreeImage_CloseMemory(hmem);
+			// load the thumbnail (one level only, see jpeg_load_embedded_thumbnail)
+			FIBITMAP* thumbnail = jpeg_load_embedded_thumbnail(data, remaining);
 			// store the thumbnail
 			FreeImage_SetThumbnail(dib, thumbnail);
 			// then delete it
@@ -713,6 +711,10 @@ read_markers(j_decompress_ptr cinfo, FIBITMAP *dib) {
 		switch(marker->marker) {
 			case JPEG_APP0:
 				// JFIF is handled by libjpeg already, handle JFXX
+				// (both identifiers are 5 bytes: shorter markers are neither)
+				if(marker->data_length < 5) {
+					break;
+				}
 				if(memcmp(marker->data, "JFIF" , 5) == 0) {
 					continue;
 				}

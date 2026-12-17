@@ -50,6 +50,19 @@ ConvertAnyTag(FITAG *tag) {
 	FREE_IMAGE_MDTYPE tag_type = FreeImage_GetTagType(tag);
 	DWORD tag_count = FreeImage_GetTagCount(tag);
 
+	// Each numeric case reads the first value, then tag_count values. A tag
+	// with no value, or whose length does not hold tag_count values (a public
+	// API caller can set the count and length apart), converts to "".
+	if(!FreeImage_GetTagValue(tag)) {
+		return buffer.c_str();
+	}
+	if((tag_type != FIDT_ASCII) && (tag_type != FIDT_UNDEFINED)) {
+		const unsigned width = FreeImage_TagDataWidth(tag_type);
+		if(width && ((tag_count == 0) || ((unsigned long long)tag_count * width > FreeImage_GetTagLength(tag)))) {
+			return buffer.c_str();
+		}
+	}
+
 	switch(tag_type) {
 		case FIDT_BYTE:		// N x 8-bit unsigned integer 
 		{
@@ -255,6 +268,72 @@ ConvertAnyTag(FITAG *tag) {
 }
 
 /**
+Check that a tag holds the value ConvertExifTag reads for its ID.
+The conversions below read the value as the type the Exif specification
+gives the tag (a SHORT, a RATIONAL, a byte), but a file can store any type
+and count under any ID and the parser keeps what the file says. A tag of
+another type, or too short, is converted as a plain value instead.
+Conversions that check the length themselves are not listed.
+*/
+static BOOL
+ExifTagHasExpectedValue(FITAG *tag) {
+	const FREE_IMAGE_MDTYPE type = FreeImage_GetTagType(tag);
+	const DWORD length = FreeImage_GetTagLength(tag);
+	if(!FreeImage_GetTagValue(tag)) {
+		return FALSE;
+	}
+	switch(FreeImage_GetTagID(tag)) {
+		case TAG_ORIENTATION:
+		case TAG_COLOR_SPACE:
+		case TAG_RESOLUTION_UNIT:
+		case TAG_FOCAL_PLANE_UNIT:
+		case TAG_YCBCR_POSITIONING:
+		case TAG_FOCAL_LENGTH_IN_35MM_FILM:
+		case TAG_FLASH:
+		case TAG_METERING_MODE:
+		case TAG_LIGHT_SOURCE:
+		case TAG_SENSING_METHOD:
+		case TAG_EXPOSURE_PROGRAM:
+		case TAG_CUSTOM_RENDERED:
+		case TAG_EXPOSURE_MODE:
+		case TAG_WHITE_BALANCE:
+		case TAG_SCENE_CAPTURE_TYPE:
+		case TAG_GAIN_CONTROL:
+		case TAG_CONTRAST:
+		case TAG_SATURATION:
+		case TAG_SHARPNESS:
+		case TAG_SUBJECT_DISTANCE_RANGE:
+		case TAG_ISO_SPEED_RATINGS:
+		case TAG_COMPRESSION:
+			return (type == FIDT_SHORT) && (length >= sizeof(WORD));
+
+		case TAG_COMPRESSED_BITS_PER_PIXEL:
+		case TAG_X_RESOLUTION:
+		case TAG_Y_RESOLUTION:
+		case TAG_FOCAL_PLANE_X_RES:
+		case TAG_FOCAL_PLANE_Y_RES:
+		case TAG_BRIGHTNESS_VALUE:
+		case TAG_EXPOSURE_BIAS_VALUE:
+		case TAG_EXPOSURE_TIME:
+		case TAG_SHUTTER_SPEED_VALUE:
+		case TAG_APERTURE_VALUE:
+		case TAG_MAX_APERTURE_VALUE:
+		case TAG_FNUMBER:
+		case TAG_FOCAL_LENGTH:
+		case TAG_SUBJECT_DISTANCE:
+			return ((type == FIDT_RATIONAL) || (type == FIDT_SRATIONAL)) && (length >= 2 * sizeof(DWORD));
+
+		case TAG_SCENE_TYPE:
+		case TAG_FILE_SOURCE:
+		case TAG_COMPONENTS_CONFIGURATION:
+			return (length >= 1);
+
+		default:
+			return TRUE;
+	}
+}
+
+/**
 Convert a Exif tag to a C string
 */
 static const char* 
@@ -266,6 +345,10 @@ ConvertExifTag(FITAG *tag) {
 		return NULL;
 
 	buffer.erase();
+
+	if(!ExifTagHasExpectedValue(tag)) {
+		return ConvertAnyTag(tag);
+	}
 
 	// convert the tag value to a string buffer
 
@@ -427,6 +510,11 @@ ConvertExifTag(FITAG *tag) {
 		{
 			FIRational r(tag);
 			LONG apexValue = r.longValue();
+			if((apexValue < 0) || (apexValue > 30)) {
+				// 1 << apexValue is undefined outside 0..30
+				buffer = r.toString();
+				return buffer.c_str();
+			}
 			LONG apexPower = 1 << apexValue;
 			sprintf(format, "1/%d sec", (int)apexPower);
 			buffer += format;

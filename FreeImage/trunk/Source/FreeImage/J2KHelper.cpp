@@ -145,8 +145,14 @@ FIBITMAP* J2KImageToFIBITMAP(int format_id, const opj_image_t *image, BOOL heade
 
 		BOOL bIsValid = TRUE;
 		for(int c = 0; c < numcomps - 1; c++) {
+			// every component is read with the first component's size:
+			// the sizes and factors must match, not only the sampling
 			if(	(image->comps[c].dx == image->comps[c+1].dx) && 
 				(image->comps[c].dy == image->comps[c+1].dy) &&
+				(image->comps[c].w == image->comps[c+1].w) &&
+				(image->comps[c].h == image->comps[c+1].h) &&
+				(image->comps[c].factor == image->comps[c+1].factor) &&
+				(image->comps[c].data != NULL) && (image->comps[c+1].data != NULL) &&
 				(image->comps[c].prec == image->comps[c+1].prec) ) {
 				continue;
 			} else {
@@ -201,6 +207,11 @@ FIBITMAP* J2KImageToFIBITMAP(int format_id, const opj_image_t *image, BOOL heade
 		// "header only" FIBITMAP ?
 		if(header_only) {
 			return dib;
+		}
+
+		// the first component is always read
+		if(image->comps[0].data == NULL) {
+			throw FI_MSG_ERROR_CORRUPTED_IMAGE;
 		}
 		
 		if(image->comps[0].prec <= 8) {

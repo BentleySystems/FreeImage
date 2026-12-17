@@ -223,6 +223,9 @@ FillBackgroundBitmap(FIBITMAP *dib, const RGBQUAD *color, int options) {
 	}
 	
 	const RGBQUAD *color_intl = color;
+	// The alpha-blended fill color; color_intl may point here, so it must
+	// live as long as color_intl is used.
+	RGBQUAD blend;
 	unsigned bpp = FreeImage_GetBPP(dib);
 	unsigned width = FreeImage_GetWidth(dib);
 	unsigned height = FreeImage_GetHeight(dib);
@@ -264,7 +267,6 @@ FillBackgroundBitmap(FIBITMAP *dib, const RGBQUAD *color, int options) {
 				bgcolor.rgbRed = src_bits[FI_RGBA_RED];
 				bgcolor.rgbReserved = 0xFF;
 			}
-			RGBQUAD blend;
 			GetAlphaBlendedColor(&bgcolor, color_intl, &blend);
 			color_intl = &blend;
 		}
@@ -298,8 +300,8 @@ FillBackgroundBitmap(FIBITMAP *dib, const RGBQUAD *color, int options) {
 		case 4: {
 			unsigned bytes = (width / 2);
 			memset(dst_bits, (index | (index << 4)), bytes);
-			//if (bytes % 2) {
-			if (bytes & 1) {
+			// an odd width leaves the last pixel in the high nibble of the next byte
+			if (width & 1) {
 				dst_bits[bytes] &= 0x0F;
 				dst_bits[bytes] |= (index << 4);
 			}
@@ -800,8 +802,16 @@ FreeImage_EnlargeCanvas(FIBITMAP *src, int left, int top, int right, int bottom,
 		return NULL;
 	}
 
-	if (((left < 0) && (-left >= width)) || ((right < 0) && (-right >= width)) ||
-		((top < 0) && (-top >= height)) || ((bottom < 0) && (-bottom >= height))) {
+	// The negative margins together must leave at least one column and row of
+	// the source, and the result must fit in an int: the copy below uses
+	// width + MIN(0, left) + MIN(0, right) bytes per line, and FreeImage_AllocateExT
+	// would take a negative width as its absolute value.
+	const long long keptWidth = (long long)width + MIN(0, left) + MIN(0, right);
+	const long long keptHeight = (long long)height + MIN(0, top) + MIN(0, bottom);
+	const long long enlargedWidth = (long long)width + left + right;
+	const long long enlargedHeight = (long long)height + top + bottom;
+	if ((keptWidth <= 0) || (keptHeight <= 0) ||
+		(enlargedWidth > INT_MAX) || (enlargedHeight > INT_MAX)) {
 		return NULL;
 	}
 

@@ -48,10 +48,6 @@ rd Source\LibJPEG\Debug /s /q
 rd Source\LibJPEG\Release /s /q
 rd Source\LibJPEG\Win32 /s /q
 rd Source\LibJPEG\x64 /s /q
-rd Source\LibJXR\Debug /s /q
-rd Source\LibJXR\Release /s /q
-rd Source\LibJXR\Win32 /s /q
-rd Source\LibJXR\x64 /s /q
 rd Source\LibMNG\Debug /s /q
 rd Source\LibMNG\Release /s /q
 rd Source\LibMNG\Win32 /s /q
@@ -64,10 +60,6 @@ rd Source\LibPNG\Debug /s /q
 rd Source\LibPNG\Release /s /q
 rd Source\LibPNG\Win32 /s /q
 rd Source\LibPNG\x64 /s /q
-rd Source\LibRawLite\Debug /s /q
-rd Source\LibRawLite\Release /s /q
-rd Source\LibRawLite\Win32 /s /q
-rd Source\LibRawLite\x64 /s /q
 rd Source\LibTIFF\Debug /s /q
 rd Source\LibTIFF\Release /s /q
 rd Source\LibTIFF\Win32 /s /q

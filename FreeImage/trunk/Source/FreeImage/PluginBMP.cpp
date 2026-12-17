@@ -286,14 +286,17 @@ LoadPixelDataRLE4(FreeImageIO *io, fi_handle handle, int width, int height, FIBI
 	try {
 		height = abs(height);
 
-		pixels = (BYTE*)malloc(width * height * sizeof(BYTE));
+		// one byte per pixel: size the buffer and its offsets in size_t, an
+		// int product of the dimensions can wrap
+		const size_t pixel_count = (size_t)width * (size_t)height;
+		pixels = (BYTE*)malloc(pixel_count * sizeof(BYTE));
 		if (!pixels) {
 			throw(1);
 		}
-		memset(pixels, 0, width * height * sizeof(BYTE));
+		memset(pixels, 0, pixel_count * sizeof(BYTE));
 
 		BYTE *q = pixels;
-		BYTE *end = pixels + height * width;
+		BYTE *end = pixels + pixel_count;
 
 		for (int scanline = 0; scanline < height; ) {
 			if (q < pixels || q  >= end) {
@@ -324,7 +327,7 @@ LoadPixelDataRLE4(FreeImageIO *io, fi_handle handle, int width, int height, FIBI
 						// End of line
 						bits = 0;
 						scanline++;
-						q = pixels + scanline * width;
+						q = pixels + (size_t)scanline * width;
 					}
 					break;
 
@@ -349,7 +352,7 @@ LoadPixelDataRLE4(FreeImageIO *io, fi_handle handle, int width, int height, FIBI
 						// apply them
 						bits += delta_x;
 						scanline += delta_y;
-						q = pixels + scanline*width+bits;
+						q = pixels + (size_t)scanline*width+bits;
 					}
 					break;
 
@@ -382,7 +385,7 @@ LoadPixelDataRLE4(FreeImageIO *io, fi_handle handle, int width, int height, FIBI
 		{
 			// Convert to 4-bit
 			for(int y = 0; y < height; y++) {
-				const BYTE *src = (BYTE*)pixels + y * width;
+				const BYTE *src = (BYTE*)pixels + (size_t)y * width;
 				BYTE *dst = FreeImage_GetScanLine(dib, y);
 
 				BOOL hinibble = TRUE;

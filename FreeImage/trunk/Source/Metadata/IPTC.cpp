@@ -122,10 +122,21 @@ read_iptc_profile(FIBITMAP *dib, const BYTE *dataptr, unsigned int datalen) {
 			case TAG_RECORD_VERSION:
 			{
 				// short
+				// the value is one SSHORT whatever the record length, so the tag
+				// length must say so; otherwise FreeImage_SetTagValue rejects the
+				// value and the reused tag keeps the previous record's buffer
+				// under this record's length
 				FreeImage_SetTagType(tag, FIDT_SSHORT);
 				FreeImage_SetTagCount(tag, 1);
+				FreeImage_SetTagLength(tag, sizeof(short));
 				short *pvalue = (short*)&iptc_value[0];
-				*pvalue = (short)((profile[offset] << 8) | profile[offset + 1]);
+				// a 1-byte record holds only the low byte; the next byte is
+				// outside the record (and maybe the profile)
+				if(tagByteCount >= 2) {
+					*pvalue = (short)((profile[offset] << 8) | profile[offset + 1]);
+				} else {
+					*pvalue = (short)profile[offset];
+				}
 				FreeImage_SetTagValue(tag, pvalue);
 				break;
 			}

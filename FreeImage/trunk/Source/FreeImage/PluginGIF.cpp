@@ -71,6 +71,22 @@ struct PageInfo {
 	WORD left, top, width, height;
 };
 
+// Clip a frame rectangle (from its Image Descriptor) to the logical screen.
+// The descriptor is untrusted: a frame may extend past, or lie entirely
+// outside, the logical screen. Returns false when nothing of the frame is on
+// screen; otherwise sets the on-screen width and height.
+static bool
+ClipFrameToScreen(unsigned left, unsigned top, unsigned width, unsigned height,
+				  unsigned screenwidth, unsigned screenheight,
+				  unsigned &clippedwidth, unsigned &clippedheight) {
+	if( left >= screenwidth || top >= screenheight ) {
+		return false;
+	}
+	clippedwidth = MIN(width, screenwidth - left);
+	clippedheight = MIN(height, screenheight - top);
+	return clippedwidth != 0 && clippedheight != 0;
+}
+
 //GIF defines a max of 12 bits per code
 #define MAX_LZW_CODE			4096
 
@@ -389,6 +405,13 @@ bool StringTable::Decompress(BYTE *buf, int *len)
 			if( code == m_clearCode ) {
 				ClearDecompressorTable();
 				continue;
+			}
+			// the first code after a clear code must be a root code: the
+			// first free code does not name a string yet
+			if( code == m_nextCode && m_oldCode == MAX_LZW_CODE ) {
+				m_done = true;
+				*len = (int)(bufpos - buf);
+				return true;
 			}
 
 			//add new string to string table, if not the first pass since a clear code
@@ -722,11 +745,16 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			std::vector<PageInfo> pageinfo;
 			int start = page, end = page;
 			while( start >= 0 ) {
-				//Graphic Control Extension
-				io->seek_proc(handle, (long)(info->graphic_control_extension_offsets[start] + 1), SEEK_SET);
-				io->read_proc(&packed, 1, 1, handle);
-				have_transparent = (packed & GIF_PACKED_GCE_HAVETRANS) ? true : false;
-				disposal_method = (packed & GIF_PACKED_GCE_DISPOSAL) >> 2;
+				//Graphic Control Extension (offset 0 means the frame has none)
+				if( info->graphic_control_extension_offsets[start] != 0 ) {
+					io->seek_proc(handle, (long)(info->graphic_control_extension_offsets[start] + 1), SEEK_SET);
+					io->read_proc(&packed, 1, 1, handle);
+					have_transparent = (packed & GIF_PACKED_GCE_HAVETRANS) ? true : false;
+					disposal_method = (packed & GIF_PACKED_GCE_DISPOSAL) >> 2;
+				} else {
+					have_transparent = false;
+					disposal_method = GIF_DISPOSAL_UNSPECIFIED;
+				}
 				//Image Descriptor
 				io->seek_proc(handle, (long)(info->image_descriptor_offsets[start]), SEEK_SET);
 				io->read_proc(&left, 2, 1, handle);
@@ -771,14 +799,14 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 						continue;
 					}
 					if( info.disposal_method == GIF_DISPOSAL_BACKGROUND ) {
-						for( y = 0; y < info.height; y++ ) {
-							const int scanidx = logicalheight - (y + info.top) - 1;
-							if ( scanidx < 0 ) {
-								break;  // If data is corrupt, don't calculate in invalid scanline
-							}
-							scanline = (RGBQUAD *)FreeImage_GetScanLine(dib, scanidx) + info.left;
-							for( x = 0; x < info.width; x++ ) {
-								*scanline++ = background;
+						unsigned clipwidth, clipheight;
+						if( ClipFrameToScreen(info.left, info.top, info.width, info.height,
+											  logicalwidth, logicalheight, clipwidth, clipheight) ) {
+							for( y = 0; y < (int)clipheight; y++ ) {
+								scanline = (RGBQUAD *)FreeImage_GetScanLine(dib, logicalheight - (y + info.top) - 1) + info.left;
+								for( x = 0; x < (int)clipwidth; x++ ) {
+									*scanline++ = background;
+								}
 							}
 						}
 						continue;
@@ -801,15 +829,22 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 							}
 						}
 					}
-					//copy page data into logical buffer, with full alpha opaqueness
-					for( y = 0; y < info.height; y++ ) {
-						const int scanidx = logicalheight - (y + info.top) - 1;
-						if ( scanidx < 0 ) {
-							break;  // If data is corrupt, don't calculate in invalid scanline
-						}
-						scanline = (RGBQUAD *)FreeImage_GetScanLine(dib, scanidx) + info.left;
-						BYTE *pageline = FreeImage_GetScanLine(pagedib, info.height - y - 1);
-						for( x = 0; x < info.width; x++ ) {
+					//copy page data into logical buffer, with full alpha opaqueness;
+					//only the part of the frame that lies on the logical screen
+					const unsigned pagewidth = FreeImage_GetWidth(pagedib);
+					const unsigned pageheight = FreeImage_GetHeight(pagedib);
+					unsigned clipwidth = 0, clipheight = 0;
+					if( FreeImage_GetBPP(pagedib) != 8 || pal == NULL
+						|| !ClipFrameToScreen(info.left, info.top, info.width, info.height,
+											  logicalwidth, logicalheight, clipwidth, clipheight) ) {
+						clipwidth = clipheight = 0;
+					}
+					clipwidth = MIN(clipwidth, pagewidth);
+					clipheight = MIN(clipheight, pageheight);
+					for( y = 0; y < (int)clipheight; y++ ) {
+						scanline = (RGBQUAD *)FreeImage_GetScanLine(dib, logicalheight - (y + info.top) - 1) + info.left;
+						BYTE *pageline = FreeImage_GetScanLine(pagedib, pageheight - y - 1);
+						for( x = 0; x < (int)clipwidth; x++ ) {
 							if( !have_transparent || *pageline != transparent_color ) {
 								*scanline = pal[*pageline];
 								scanline->rgbReserved = 255;
@@ -911,7 +946,15 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 
 		//LZW Minimum Code Size
 		io->read_proc(&b, 1, 1, handle);
+		// codes are at most 12 bits: a larger minimum code size puts the
+		// first free code past the end of the string table
+		if(b > 11) {
+			throw "Invalid LZW minimum code size";
+		}
 		StringTable *stringtable = new(std::nothrow) StringTable;
+		if(stringtable == NULL) {
+			throw FI_MSG_ERROR_MEMORY;
+		}
 		stringtable->Initialize(b);
 
 		//Image Data Sub-blocks

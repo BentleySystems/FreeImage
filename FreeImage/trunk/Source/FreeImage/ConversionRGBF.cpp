@@ -40,8 +40,11 @@ FreeImage_ConvertToRGBF(FIBITMAP *dib) {
 		case FIT_BITMAP:
 		{
 			// allow conversion from 24- and 32-bit
+			// (a 16-bit bitmap is FIC_RGB too, but has 2 bytes per pixel, which
+			// the copy below would read as 3 or 4)
+			const unsigned bpp = FreeImage_GetBPP(dib);
 			const FREE_IMAGE_COLOR_TYPE color_type = FreeImage_GetColorType(dib);
-			if((color_type != FIC_RGB) && (color_type != FIC_RGBALPHA)) {
+			if(((bpp != 24) && (bpp != 32)) || ((color_type != FIC_RGB) && (color_type != FIC_RGBALPHA))) {
 				src = FreeImage_ConvertTo24Bits(dib);
 				if(!src) return NULL;
 			} else {

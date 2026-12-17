@@ -919,7 +919,8 @@ jpeg_read_exif_dir(FIBITMAP *dib, const BYTE *tiffp, DWORD dwOffsetIfd0, DWORD d
 	}
 	
 	//CVE-2023-47996, avoid int32 overflow
-	if((size_t)thOffset + (size_t)thSize > (size_t)dwLength) {
+	// (compared without a sum, which can wrap where size_t is 32 bits)
+	if((thOffset > dwLength) || (thSize > dwLength - thOffset)) {
 		throw "Invalid thOffset or thSize";
 	}
 	
@@ -927,9 +928,7 @@ jpeg_read_exif_dir(FIBITMAP *dib, const BYTE *tiffp, DWORD dwOffsetIfd0, DWORD d
 
 	const BYTE *thLocation = tiffp + thOffset;
 	
-	FIMEMORY* hmem = FreeImage_OpenMemory(const_cast<BYTE*>(thLocation), thSize);
-	FIBITMAP* thumbnail = FreeImage_LoadFromMemory(FIF_JPEG, hmem);
-	FreeImage_CloseMemory(hmem);
+	FIBITMAP* thumbnail = jpeg_load_embedded_thumbnail(thLocation, thSize);
 	
 	// store the thumbnail
 	FreeImage_SetThumbnail(dib, thumbnail);
@@ -948,6 +947,34 @@ Read and decode JPEG_APP1 marker (Exif profile)
 @param length APP1 marker length
 @return Returns TRUE if successful, FALSE otherwise
 */
+// Depth of the embedded thumbnails being loaded on this thread.
+static thread_local int s_embedded_thumbnail_depth = 0;
+
+/**
+Load a JPEG thumbnail stored in a JPEG marker (Exif IFD1 or JFXX). The
+thumbnail is loaded with the full JPEG loader, which reads its markers too;
+thumbnails nested inside a thumbnail are not loaded, so the nesting in the
+file cannot drive the recursion.
+@param data Thumbnail data
+@param size Thumbnail size in bytes
+@return Returns the thumbnail, or NULL
+*/
+FIBITMAP*
+jpeg_load_embedded_thumbnail(const BYTE *data, DWORD size) {
+	if(s_embedded_thumbnail_depth > 0) {
+		return NULL;
+	}
+	FIMEMORY *hmem = FreeImage_OpenMemory(const_cast<BYTE*>(data), size);
+	if(!hmem) {
+		return NULL;
+	}
+	s_embedded_thumbnail_depth++;
+	FIBITMAP *thumbnail = FreeImage_LoadFromMemory(FIF_JPEG, hmem);
+	s_embedded_thumbnail_depth--;
+	FreeImage_CloseMemory(hmem);
+	return thumbnail;
+}
+
 BOOL  
 jpeg_read_exif_profile(FIBITMAP *dib, const BYTE *data, unsigned length) {
     // marker identifying string for Exif = "Exif\0\0"
@@ -1120,7 +1147,11 @@ RotateExif(FIBITMAP **dib) {
 		// process Exif rotation
 		FITAG *tag = NULL;
 		FreeImage_GetMetadata(FIMD_EXIF_MAIN, *dib, "Orientation", &tag);
-		if((tag != NULL) && (FreeImage_GetTagID(tag) == TAG_ORIENTATION)) {
+		// the orientation is a SHORT; a file may store the tag with another
+		// type or no value, which must not be read as one
+		if((tag != NULL) && (FreeImage_GetTagID(tag) == TAG_ORIENTATION)
+			&& (FreeImage_GetTagType(tag) == FIDT_SHORT) && (FreeImage_GetTagLength(tag) >= sizeof(WORD))
+			&& (FreeImage_GetTagValue(tag) != NULL)) {
 			const WORD orientation = *((WORD *)FreeImage_GetTagValue(tag));
 			switch (orientation) {
 				case 1:		// "top, left side" => 0°
@@ -1207,6 +1238,9 @@ tiff_write_ifd(FIBITMAP *dib, FREE_IMAGE_MDMODEL md_model, FIMEMORY *hmem) {
 	DWORD ifd_offset = 0;	// WORD-aligned IFD value offset
 
 	const BYTE empty_byte = 0;
+	// zero padding for the entry placeholders and the end-of-IFD offset
+	// (a single empty_byte is too short for them)
+	static const BYTE zero_bytes[12] = { 0 };
 
 	// start of the file
 	const long start_of_file = FreeImage_TellMemory(hmem);
@@ -1282,8 +1316,10 @@ tiff_write_ifd(FIBITMAP *dib, FREE_IMAGE_MDMODEL md_model, FIMEMORY *hmem) {
 
 		{		
 			// prepare place for 2 bytes for number of entries + 12 bytes for each entry
-			unsigned ifd_size = 2 + 12 * metadata_count;
-			FreeImage_WriteMemory(&empty_byte, 1, ifd_size, hmem);
+			FreeImage_WriteMemory(zero_bytes, 1, 2, hmem);
+			for(unsigned i = 0; i < metadata_count; i++) {
+				FreeImage_WriteMemory(zero_bytes, 1, 12, hmem);
+			}
 			// record the offset used to write values > 4-bytes
 			ifd_offset = FreeImage_TellMemory(hmem);
 			// rewind
@@ -1337,7 +1373,7 @@ tiff_write_ifd(FIBITMAP *dib, FREE_IMAGE_MDMODEL md_model, FIMEMORY *hmem) {
 
 		// end-of-IFD or next IFD (0 == none)
 		FreeImage_SeekMemory(hmem, ifd_offset, SEEK_SET);
-		FreeImage_WriteMemory(&empty_byte, 1, 4, hmem);
+		FreeImage_WriteMemory(zero_bytes, 1, 4, hmem);
 
 		return TRUE;
 	}

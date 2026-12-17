@@ -107,7 +107,7 @@ static const char *FI_MSG_ERROR_CORRUPTED = "Image data corrupted";
 class TargaThumbnail
 {
 public:
-	TargaThumbnail() : _w(0), _h(0), _depth(0), _data(NULL) { 
+	TargaThumbnail() : _w(0), _h(0), _depth(0), _data(NULL), _size(0) {
 	}
 	~TargaThumbnail() { 
 		if(_data) {
@@ -120,13 +120,19 @@ public:
 	}
 	
 	BOOL read(FreeImageIO *io, fi_handle handle, size_t size) {
+		// the stamp starts with its width and height bytes; a smaller gap made size - 2 wrap
+		if (size < 2) {
+			return FALSE;
+		}
 		io->read_proc(&_w, 1, 1, handle);
 		io->read_proc(&_h, 1, 1, handle);
-		
+
 		const size_t sizeofData = size - 2;
 		_data = (BYTE*)malloc(sizeofData);
 		if(_data) {
-			return (io->read_proc(_data, 1, (unsigned)sizeofData, handle) == sizeofData);
+			// keep the number of bytes actually read: toFIBITMAP copies no more
+			_size = io->read_proc(_data, 1, (unsigned)sizeofData, handle);
+			return (_size == sizeofData);
 		}
 		return FALSE;
 	}
@@ -142,6 +148,7 @@ private:
 	BYTE _h;
 	BYTE _depth;
 	BYTE* _data;
+	size_t _size;	// bytes in _data
 };
 
 #ifdef FREEIMAGE_BIGENDIAN
@@ -175,6 +182,11 @@ FIBITMAP* TargaThumbnail::toFIBITMAP() {
 	}
 		
 	const unsigned line_size = _depth * _w / 8;
+	// The stamp's width and height come from its first two bytes, its data from the
+	// distance to the footer: copy only a stamp that its data fills.
+	if ((size_t)line_size * _h > _size) {
+		return NULL;
+	}
 	FIBITMAP* dib = FreeImage_Allocate(_w, _h, _depth);
 	if(!dib) {
 		return NULL;
@@ -710,15 +722,17 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 			BOOL hasExtensionArea = footer.extension_offset > 0;
 			if(hasExtensionArea) { 
 				TGAEXTENSIONAREA extensionarea;
+				memset(&extensionarea, 0, sizeof(extensionarea));
 				io->seek_proc(handle, footer.extension_offset, SEEK_SET);
-				io->read_proc(&extensionarea, sizeof(extensionarea), 1, handle);
+				// an extension area cut short by the end of the file is ignored
+				const BOOL hasExtensionData = io->read_proc(&extensionarea, sizeof(extensionarea), 1, handle) == 1;
 				
 #ifdef FREEIMAGE_BIGENDIAN
 				SwapExtensionArea(&extensionarea);
 #endif
 
 				DWORD postage_stamp_offset = extensionarea.postage_stamp_offset;
-				BOOL hasThumbnail = (postage_stamp_offset > 0) && (postage_stamp_offset < (DWORD)footer_offset);
+				BOOL hasThumbnail = hasExtensionData && (postage_stamp_offset > 0) && (postage_stamp_offset < (DWORD)footer_offset);
 				if(hasThumbnail) {
 					io->seek_proc(handle, postage_stamp_offset, SEEK_SET);
 					thumbnail.read(io, handle, footer_offset - postage_stamp_offset);
@@ -772,7 +786,12 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 					if (cmap == NULL) {
 						throw FI_MSG_ERROR_DIB_MEMORY;
 					}
+					// entries missing at the end of the file are black
+					memset(cmap, 0, csize * sizeof(BYTE));
 					io->read_proc(cmap, sizeof(BYTE), csize, handle);
+
+					// The map holds cm_length entries for the palette indices
+					// cm_first_entry to cm_first_entry + cm_length - 1.
 
 					// build the palette
 
@@ -780,7 +799,7 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 						case 16: {
 							WORD *rgb555 = (WORD*)&cmap[0];
 							unsigned start = (unsigned)header.cm_first_entry;
-							unsigned stop = MIN((unsigned)256, (unsigned)header.cm_length);
+							unsigned stop = MIN((unsigned)256, start + (unsigned)header.cm_length);
 
 							for (count = start; count < stop; count++) {
 								palette[count].rgbRed   = (BYTE)((((*rgb555 & FI16_555_RED_MASK) >> FI16_555_RED_SHIFT) * 0xFF) / 0x1F);
@@ -794,7 +813,7 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 						case 24: {
 							FILE_BGR *bgr = (FILE_BGR*)&cmap[0];
 							unsigned start = (unsigned)header.cm_first_entry;
-							unsigned stop = MIN((unsigned)256, (unsigned)header.cm_length);
+							unsigned stop = MIN((unsigned)256, start + (unsigned)header.cm_length);
 
 							for (count = start; count < stop; count++) {
 								palette[count].rgbBlue  = bgr->b;
@@ -813,7 +832,7 @@ Load(FreeImageIO *io, fi_handle handle, int page, int flags, void *data) {
 
 							FILE_BGRA *bgra = (FILE_BGRA*)&cmap[0];
 							unsigned start = (unsigned)header.cm_first_entry;
-							unsigned stop = MIN((unsigned)256, (unsigned)header.cm_length);
+							unsigned stop = MIN((unsigned)256, start + (unsigned)header.cm_length);
 
 							for (count = start; count < stop; count++) {
 								palette[count].rgbBlue  = bgra->b;

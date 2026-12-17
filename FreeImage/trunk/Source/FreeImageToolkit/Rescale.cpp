@@ -41,8 +41,9 @@ FreeImage_RescaleRect(FIBITMAP *src, int dst_width, int dst_height, int src_left
 		INPLACESWAP(src_top, src_bottom);
 	}
 
-	// check the size of the sub image
-	if((src_left < 0) || (src_right > src_width) || (src_top < 0) || (src_bottom > src_height)) {
+	// check the size of the sub image; it must hold at least one pixel
+	if((src_left < 0) || (src_right > src_width) || (src_top < 0) || (src_bottom > src_height)
+		|| (src_left == src_right) || (src_top == src_bottom)) {
 		return NULL;
 	}
 

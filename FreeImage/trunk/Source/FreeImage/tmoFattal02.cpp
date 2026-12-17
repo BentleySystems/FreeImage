@@ -508,7 +508,7 @@ static FIBITMAP* tmoFattal02(FIBITMAP *Y, float alpha, float beta) {
 
 	try {
 		// get the normalized luminance
-		FIBITMAP *H = LogLuminance(Y);
+		H = LogLuminance(Y);
 		if(!H) throw(1);
 		
 		// get the number of levels for the pyramid
@@ -518,6 +518,11 @@ static FIBITMAP* tmoFattal02(FIBITMAP *Y, float alpha, float beta) {
 		while(minsize >= MIN_PYRAMID_SIZE) {
 			nlevels++;
 			minsize /= 2;
+		}
+		if(nlevels == 0) {
+			// smaller than the coarsest level: there is no pyramid to build
+			// (the catch block below frees H)
+			throw(1);
 		}
 
 		// create the Gaussian pyramid
@@ -563,7 +568,7 @@ static FIBITMAP* tmoFattal02(FIBITMAP *Y, float alpha, float beta) {
 		FreeImage_Unload(phy); phy = NULL;
 
 		// solve the PDE (Poisson equation) using a multigrid solver and 3 cycles
-		FIBITMAP *U = FreeImage_MultigridPoissonSolver(divG, 3);
+		U = FreeImage_MultigridPoissonSolver(divG, 3);
 		if(!U) throw(1);
 
 		FreeImage_Unload(divG);

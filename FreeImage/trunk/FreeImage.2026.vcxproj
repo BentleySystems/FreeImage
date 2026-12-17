@@ -112,8 +112,8 @@
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <OmitFramePointers>true</OmitFramePointers>
       <WholeProgramOptimization>true</WholeProgramOptimization>
-      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\DeprecationManager;Source\LibJXR\jxrgluelib;Source\LibJXR\image\sys;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;LIBRAW_NODLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\DeprecationManager;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <BufferSecurityCheck>true</BufferSecurityCheck>
@@ -166,8 +166,8 @@ copy Source\FreeImage.h Dist\x32
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <WholeProgramOptimization>true</WholeProgramOptimization>
-      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\LibJXR\jxrgluelib;Source\LibJXR\image\sys;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;LIBRAW_NODLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>Source;Source\ZLib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;NDEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <BufferSecurityCheck>true</BufferSecurityCheck>
@@ -217,8 +217,8 @@ copy Source\FreeImage.h Dist\x64
     </Midl>
     <ClCompile>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\DeprecationManager;Source\LibJXR\jxrgluelib;Source\LibJXR\image\sys;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;LIBRAW_NODLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\DeprecationManager;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
@@ -264,8 +264,8 @@ copy Source\FreeImage.h Dist\x32
     </Midl>
     <ClCompile>
       <Optimization>Disabled</Optimization>
-      <AdditionalIncludeDirectories>Source;Source\ZLib;Source\LibJXR\jxrgluelib;Source\LibJXR\image\sys;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;LIBRAW_NODLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>Source;Source\ZLib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;OPJ_STATIC;FREEIMAGE_EXPORTS;_CRT_SECURE_NO_DEPRECATE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <StringPooling>true</StringPooling>
       <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
@@ -316,31 +316,17 @@ copy Source\FreeImage.h Dist\x64
     <ClCompile Include="Source\FreeImage\MNGHelper.cpp" />
     <ClCompile Include="Source\FreeImage\Plugin.cpp" />
     <ClCompile Include="Source\FreeImage\PluginBMP.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginCUT.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginDDS.cpp" />
     <ClCompile Include="Source\FreeImage\PluginEXR.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginG3.cpp" />
     <ClCompile Include="Source\FreeImage\PluginGIF.cpp" />
     <ClCompile Include="Source\FreeImage\PluginHDR.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginICO.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginIFF.cpp" />
     <ClCompile Include="Source\FreeImage\PluginJ2K.cpp" />
     <ClCompile Include="Source\FreeImage\PluginJNG.cpp" />
     <ClCompile Include="Source\FreeImage\PluginJP2.cpp" />
     <ClCompile Include="Source\FreeImage\PluginJPEG.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginJXR.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginKOALA.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginMNG.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginPCD.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginPCX.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginPFM.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginPICT.cpp" />
     <ClCompile Include="Source\FreeImage\PluginPNG.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginPNM.cpp" />
     <ClCompile Include="Source\FreeImage\PluginPSD.cpp" />
     <ClCompile Include="Source\FreeImage\PluginRAS.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginRAW.cpp" />
-    <ClCompile Include="Source\FreeImage\PluginSGI.cpp" />
+    <ClCompile Include="Source\FreeImage\PluginRemoved.cpp" />
     <ClCompile Include="Source\FreeImage\PluginTARGA.cpp" />
     <ClCompile Include="Source\FreeImage\PluginTIFF.cpp" />
     <ClCompile Include="Source\FreeImage\PluginWBMP.cpp" />
@@ -420,20 +406,12 @@ copy Source\FreeImage.h Dist\x64
       <Project>{5e1d4e5f-e10c-4ba3-b663-f33014fd21d9}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="Source\LibJXR\LibJXR.2026.vcxproj">
-      <Project>{244455e0-5f25-4451-9540-f317883e52a8}</Project>
-      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
-    </ProjectReference>
     <ProjectReference Include="Source\LibOpenJPEG\LibOpenJPEG.2026.vcxproj">
       <Project>{e3536c28-a7f1-4b53-8e52-7d2232f9e098}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
     <ProjectReference Include="Source\LibPNG\LibPNG.2026.vcxproj">
       <Project>{7db10b50-ce00-4d7a-b322-6824f05d2fcb}</Project>
-      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
-    </ProjectReference>
-    <ProjectReference Include="Source\LibRawLite\LibRawLite.2026.vcxproj">
-      <Project>{07f662c1-1323-42ab-b6af-fbfd34a7437a}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
     <ProjectReference Include="Source\LibTIFF4\LibTIFF4.2026.vcxproj">

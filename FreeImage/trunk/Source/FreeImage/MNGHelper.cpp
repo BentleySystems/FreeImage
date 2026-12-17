@@ -313,8 +313,9 @@ mng_CountPNGChunks(FreeImageIO *io, fi_handle handle, long inPos, unsigned *m_To
 
 			// go to next chunk
 			mPos = io->tell_proc(handle);
-			// 4 = size of the CRC
-			if(mPos + (long)mLength + 4 > mLOF) {
+			// 4 = size of the CRC. Unsigned arithmetic: a length of 2 GB or more
+			// would be negative as a long, and the seek below would go backwards.
+			if(mPos < 0 || mPos > mLOF || (DWORD)(mLOF - mPos) < 4 || mLength > (DWORD)(mLOF - mPos) - 4) {
 				throw(1);
 			}
 			io->seek_proc(handle, mLength + 4, SEEK_CUR);
@@ -387,10 +388,11 @@ mng_FindChunk(FIMEMORY *hPngMemory, BYTE *chunk_name, long offset, DWORD *start_
 			mng_SwapLong(&mLength);
 			chunk_pos += 4;
 
-			const DWORD next_chunk_pos = chunk_pos + 4 + mLength + 4;
-			if(next_chunk_pos > size_in_bytes) {
+			// name (4) + data + crc (4) must fit; check without wrapping around
+			if(size_in_bytes - chunk_pos < 8 || mLength > size_in_bytes - chunk_pos - 8) {
 				break;
 			}
+			const DWORD next_chunk_pos = chunk_pos + 4 + mLength + 4;
 
 			// get chunk name
 			if(memcmp(&data[chunk_pos], chunk_name, 4) == 0) {
@@ -435,8 +437,8 @@ mng_CopyRemoveChunks(FIMEMORY *hPngMemory, DWORD start_pos, DWORD next_pos) {
 		return FALSE;
 	}
 	
-	// new file length
-	unsigned buffer_size = size_in_bytes + chunk_length;
+	// new file length (the chunk is removed: the buffer is shorter)
+	unsigned buffer_size = size_in_bytes - chunk_length;
 
 	BYTE *buffer = (BYTE*)malloc(buffer_size * sizeof(BYTE));
 	if(!buffer) {
@@ -544,8 +546,15 @@ mng_InsertChunk(FIMEMORY *hPngMemory, BYTE *inNextChunkName, BYTE *inInsertChunk
 	return TRUE;
 }
 
+/**
+Load an embedded stream.
+@param hmem Stream
+@param expected Format the stream must be in: an embedded stream of any other
+format, the embedding format in particular, is not loaded
+@param flags Load flags
+*/
 static FIBITMAP* 
-mng_LoadFromMemoryHandle(FIMEMORY *hmem, int flags = 0) {
+mng_LoadFromMemoryHandle(FIMEMORY *hmem, FREE_IMAGE_FORMAT expected, int flags = 0) {
 	long offset = 0;
 	FIBITMAP *dib = NULL;
 
@@ -556,7 +565,7 @@ mng_LoadFromMemoryHandle(FIMEMORY *hmem, int flags = 0) {
 		// check the file signature and deduce its format
 		// (the second argument is currently not used by FreeImage)
 		FREE_IMAGE_FORMAT fif = FreeImage_GetFileTypeFromMemory(hmem, 0);
-		if(fif != FIF_UNKNOWN) {
+		if(fif == expected) {
 			dib = FreeImage_LoadFromMemory(fif, hmem, flags);
 		}
 	}
@@ -704,13 +713,15 @@ static BOOL
 mng_SetMetadata_tEXt(tEXtMAP &key_value_pair, const BYTE *mChunk, DWORD mLength) {
 	std::string key;
 	std::string value;
-	BYTE *buffer = (BYTE*)malloc(mLength * sizeof(BYTE));
+	// one more byte than the chunk, so the text stays NUL-terminated when the
+	// chunk has no NUL separator
+	BYTE *buffer = (BYTE*)malloc((mLength + 1) * sizeof(BYTE));
 	if(!buffer) {
 		return FALSE;
 	}
 	DWORD pos = 0;
 
-	memset(buffer, 0, mLength * sizeof(BYTE));
+	memset(buffer, 0, (mLength + 1) * sizeof(BYTE));
 
 	for(DWORD i = 0; i < mLength; i++) {
 		buffer[pos++] = mChunk[i];
@@ -718,7 +729,7 @@ mng_SetMetadata_tEXt(tEXtMAP &key_value_pair, const BYTE *mChunk, DWORD mLength)
 			if(key.size() == 0) {
 				key = (char*)buffer;
 				pos = 0;
-				memset(buffer, 0, mLength * sizeof(BYTE));
+				memset(buffer, 0, (mLength + 1) * sizeof(BYTE));
 			} else {
 				break;
 			}
@@ -808,30 +819,40 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 		while(mEnd == FALSE) {
 			// start of the chunk
 			LastOffset = io->tell_proc(handle);
-			// read length
+			// read length and name. Every read is checked: at end of file the
+			// previous values would stay in place, and the loop would never end.
 			mLength = 0;			
-			io->read_proc(&mLength, 1, sizeof(mLength), handle);
+			if(io->read_proc(&mLength, 1, sizeof(mLength), handle) != sizeof(mLength)
+				|| io->read_proc(&mChunkName[0], 1, 4, handle) != 4) {
+				FreeImage_OutputMessageProc(format_id, "Error while parsing chunk: unexpected end of file");
+				throw (const char*)NULL;
+			}
 			mng_SwapLong(&mLength);
-			// read name			
-			io->read_proc(&mChunkName[0], 1, 4, handle);
 			mChunkName[4] = '\0';
 
 			if(mLength > 0) {
+				// check the length against the rest of the file before allocating
+				Offset = io->tell_proc(handle);
+				if(Offset < 0 || Offset > mLOF || mLength > (DWORD)(mLOF - Offset)) {
+					FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: unexpected end of file", mChunkName);
+					throw (const char*)NULL;
+				}
 				mChunk = (BYTE*)realloc(mChunk, mLength);
 				if(!mChunk) {
 					FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: out of memory", mChunkName);
 					throw (const char*)NULL;
 				}				
-				Offset = io->tell_proc(handle);
-				if(Offset + (long)mLength > mLOF) {
+				// read chunk
+				if(io->read_proc(mChunk, 1, mLength, handle) != mLength) {
 					FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: unexpected end of file", mChunkName);
 					throw (const char*)NULL;
 				}
-				// read chunk
-				io->read_proc(mChunk, 1, mLength, handle);
 			}
 			// read crc
-			io->read_proc(&crc_file, 1, sizeof(crc_file), handle);
+			if(io->read_proc(&crc_file, 1, sizeof(crc_file), handle) != sizeof(crc_file)) {
+				FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: unexpected end of file", mChunkName);
+				throw (const char*)NULL;
+			}
 			mng_SwapLong(&crc_file);
 			// check crc
 			DWORD crc_check = FreeImage_ZLibCRC32(0, &mChunkName[0], 4);
@@ -953,7 +974,7 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 					}
 
 					if(dib) FreeImage_Unload(dib);
-					dib = mng_LoadFromMemoryHandle(hPngMemory, flags);
+					dib = mng_LoadFromMemoryHandle(hPngMemory, FIF_PNG, flags);
 
 					// stop after the first image
 					mEnd = TRUE;
@@ -1010,7 +1031,10 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 					if(dib) {
 						FreeImage_Unload(dib);
 					}
-					dib = mng_LoadFromMemoryHandle(hJpegMemory, flags);
+					dib = mng_LoadFromMemoryHandle(hJpegMemory, FIF_JPEG, flags);
+					if(!dib) {
+						FreeImage_OutputMessageProc(format_id, "Error while parsing JDAT chunk: no JPEG image");
+					}
 
 					// load the PNG alpha layer
 					if(mHasIDAT) {
@@ -1029,7 +1053,7 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 							if(dib_alpha) {
 								FreeImage_Unload(dib_alpha);
 							}
-							dib_alpha = mng_LoadFromMemoryHandle(hPngMemory, flags);
+							dib_alpha = mng_LoadFromMemoryHandle(hPngMemory, FIF_PNG, flags);
 						}
 					}
 					// stop the parsing
@@ -1044,6 +1068,12 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 
 				case pHYs:
 					// unit is pixels per meter
+					// (mChunk holds mLength bytes: it can be shorter than the
+					// fields, or left over from an earlier chunk when mLength is 0)
+					if(mLength < 8) {
+						FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: invalid chunk length", mChunkName);
+						break;
+					}
 					memcpy(&res_x, &mChunk[0], 4);
 					mng_SwapLong(&res_x);
 					memcpy(&res_y, &mChunk[4], 4);
@@ -1051,6 +1081,11 @@ mng_ReadChunks(int format_id, FreeImageIO *io, fi_handle handle, long Offset, in
 					break;
 
 				case bKGD:
+					// only the 16-bit RGB form (6 bytes) is used
+					if(mLength < 6) {
+						FreeImage_OutputMessageProc(format_id, "Error while parsing %s chunk: invalid chunk length", mChunkName);
+						break;
+					}
 					memcpy(&bk_red, &mChunk[0], 2);
 					mng_SwapShort(&bk_red);
 					rgbBkColor.rgbRed = (BYTE)bk_red;

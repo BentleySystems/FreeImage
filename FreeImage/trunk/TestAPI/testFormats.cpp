@@ -7,7 +7,7 @@
 // codec is reported as a failed case instead of terminating the suite.
 //
 // Every input is generated in the worker: images are synthesised, written by
-// this fork's own encoders (or, for RAW, assembled as a minimal DNG) and read
+// this fork's own encoders and read
 // back through both FreeImage_Load (file) and FreeImage_LoadFromMemory, with
 // format autodetection checked on both entry points.
 // ==========================================================
@@ -28,6 +28,7 @@
 #include <vector>
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <math.h>
 
@@ -156,6 +157,7 @@ FIBITMAP *decode(FREE_IMAGE_FORMAT fif, const Bytes &data, int flags, EntryPoint
 	detected = FIF_UNKNOWN;
 	if (data.empty()) return NULL;
 	if (entry == ViaFile) {
+		saveFuzzSeed(fif, &data[0], data.size());
 		std::string path;
 		if (!makeTempPath(path)) return NULL;
 		if (!writeFile(path, data)) {
@@ -751,23 +753,6 @@ bool runEXR(int variant) {
 	return fail("unknown EXR variant %d", variant);
 }
 
-// --------------------------------------------------------------------------
-// RAW (synthetic DNG)
-// --------------------------------------------------------------------------
-
-const unsigned kRawWidth = 64;
-const unsigned kRawHeight = 48;
-const unsigned kRawWhite = 16383;
-
-// RGGB mosaic: left half is strongly red, right half strongly blue.
-WORD rawSample(unsigned x, unsigned y) {
-	const bool left = x < kRawWidth / 2;
-	const unsigned jitter = (x * 7 + y * 3) & 15;
-	if ((y & 1) == 0 && (x & 1) == 0) return (WORD)((left ? 12000 : 800) + jitter);   // R
-	if ((y & 1) == 1 && (x & 1) == 1) return (WORD)((left ? 800 : 12000) + jitter);   // B
-	return (WORD)(3000 + jitter);                                                     // G
-}
-
 struct TiffEntry {
 	WORD tag;
 	WORD type;
@@ -804,233 +789,6 @@ void addRationals(std::vector<TiffEntry> &entries, WORD tag, WORD type, const in
 		le32(entry.data, denominator);
 	}
 	entries.push_back(entry);
-}
-
-enum DNGVariant { DNG_VALID, DNG_TRUNCATED_PIXELS, DNG_ZERO_WIDTH };
-
-// Minimal uncompressed 16-bit CFA DNG (little-endian, one IFD, one strip).
-Bytes buildDNG(DNGVariant variant) {
-	const unsigned width = variant == DNG_ZERO_WIDTH ? 0 : kRawWidth;
-	const unsigned height = kRawHeight;
-	const DWORD stripBytes = kRawWidth * kRawHeight * 2;
-	std::vector<TiffEntry> entries;
-	addLong(entries, 254, 0);                       // NewSubfileType: main image
-	addLong(entries, 256, width);                   // ImageWidth
-	addLong(entries, 257, height);                  // ImageLength
-	addShort(entries, 258, 16);                     // BitsPerSample
-	addShort(entries, 259, 1);                      // Compression: none
-	addShort(entries, 262, 32803);                  // PhotometricInterpretation: CFA
-	addAscii(entries, 271, "FreeImage");              // Make
-	addAscii(entries, 272, "Synthetic DNG");        // Model
-	addLong(entries, 273, 0);                       // StripOffsets (patched below)
-	addShort(entries, 274, 1);                      // Orientation
-	addShort(entries, 277, 1);                      // SamplesPerPixel
-	addLong(entries, 278, height);                  // RowsPerStrip
-	addLong(entries, 279, stripBytes);              // StripByteCounts
-	addShort(entries, 284, 1);                      // PlanarConfiguration
-	const unsigned repeat[] = {2, 2};
-	addShorts(entries, 33421, repeat, 2);           // CFARepeatPatternDim
-	const BYTE pattern[] = {0, 1, 1, 2};
-	addBytes(entries, 33422, pattern, 4);           // CFAPattern: RGGB
-	const BYTE version[] = {1, 4, 0, 0};
-	addBytes(entries, 50706, version, 4);           // DNGVersion
-	const BYTE backward[] = {1, 1, 0, 0};
-	addBytes(entries, 50707, backward, 4);          // DNGBackwardVersion
-	addAscii(entries, 50708, "FreeImage Synthetic");  // UniqueCameraModel
-	addLong(entries, 50717, kRawWhite);             // WhiteLevel
-	// ColorMatrix1 (XYZ -> camera): XYZ(D65) -> linear sRGB, so the camera
-	// space is linear sRGB.
-	const int matrix[] = {32406, -15372, -4986, -9689, 18758, 415, 557, -2040, 10570};
-	addRationals(entries, 50721, 10, matrix, 10000, 9);
-	const int neutral[] = {1, 1, 1};
-	addRationals(entries, 50728, 5, neutral, 1, 3); // AsShotNeutral
-	addShort(entries, 50778, 21);                   // CalibrationIlluminant1: D65
-
-	const DWORD ifdOffset = 8;
-	const DWORD ifdSize = 2 + 12 * (DWORD)entries.size() + 4;
-	DWORD extra = 0;
-	static const unsigned typeSize[] = {0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8};
-	for (size_t i = 0; i < entries.size(); ++i) {
-		const DWORD size = typeSize[entries[i].type] * entries[i].count;
-		if (size > 4) extra += (size + 1) & ~1u;
-	}
-	const DWORD stripOffset = (ifdOffset + ifdSize + extra + 1) & ~1u;
-	for (size_t i = 0; i < entries.size(); ++i) {
-		if (entries[i].tag == 273) {
-			entries[i].data.clear();
-			le32(entries[i].data, stripOffset);
-		}
-	}
-
-	Bytes out;
-	out.push_back('I'); out.push_back('I'); le16(out, 42); le32(out, ifdOffset);
-	le16(out, (unsigned)entries.size());
-	DWORD extraOffset = ifdOffset + ifdSize;
-	Bytes extraData;
-	for (size_t i = 0; i < entries.size(); ++i) {
-		const TiffEntry &entry = entries[i];
-		le16(out, entry.tag);
-		le16(out, entry.type);
-		le32(out, entry.count);
-		if (entry.data.size() <= 4) {
-			Bytes value = entry.data;
-			value.resize(4, 0);
-			out.insert(out.end(), value.begin(), value.end());
-		} else {
-			le32(out, extraOffset + (DWORD)extraData.size());
-			extraData.insert(extraData.end(), entry.data.begin(), entry.data.end());
-			if (extraData.size() & 1) extraData.push_back(0);
-		}
-	}
-	le32(out, 0);
-	out.insert(out.end(), extraData.begin(), extraData.end());
-	while (out.size() < stripOffset) out.push_back(0);
-	for (unsigned y = 0; y < kRawHeight; ++y) {
-		for (unsigned x = 0; x < kRawWidth; ++x) le16(out, rawSample(x, y));
-	}
-	if (variant == DNG_TRUNCATED_PIXELS) out.resize(stripOffset + stripBytes / 3);
-	return out;
-}
-
-// Average red and blue over a vertical band; works for RGB16 and 24-bit.
-void bandAverages(FIBITMAP *dib, unsigned x0, unsigned x1, double &red, double &green, double &blue) {
-	const unsigned height = FreeImage_GetHeight(dib);
-	const bool rgb16 = FreeImage_GetImageType(dib) == FIT_RGB16;
-	double r = 0, g = 0, b = 0;
-	unsigned count = 0;
-	for (unsigned y = height / 4; y < height * 3 / 4; ++y) {
-		BYTE *line = FreeImage_GetScanLine(dib, y);
-		for (unsigned x = x0; x < x1; ++x, ++count) {
-			if (rgb16) {
-				const FIRGB16 *pixel = (const FIRGB16 *)line + x;
-				r += pixel->red; g += pixel->green; b += pixel->blue;
-			} else {
-				const BYTE *pixel = line + x * 3;
-				r += pixel[FI_RGBA_RED]; g += pixel[FI_RGBA_GREEN]; b += pixel[FI_RGBA_BLUE];
-			}
-		}
-	}
-	red = count ? r / count : 0;
-	green = count ? g / count : 0;
-	blue = count ? b / count : 0;
-}
-
-bool checkProcessedRaw(FIBITMAP *dib, FREE_IMAGE_TYPE type, unsigned bpp, unsigned width, unsigned height, const char *what) {
-	if (!FreeImage_HasPixels(dib) || FreeImage_GetImageType(dib) != type || FreeImage_GetBPP(dib) != bpp
-		|| FreeImage_GetWidth(dib) != width || FreeImage_GetHeight(dib) != height) {
-		return fail("%s: decoded type=%d %ubpp %ux%u, expected type=%d %ubpp %ux%u", what,
-			FreeImage_GetImageType(dib), FreeImage_GetBPP(dib), FreeImage_GetWidth(dib), FreeImage_GetHeight(dib),
-			type, bpp, width, height);
-	}
-	double lr, lg, lb, rr, rg, rb;
-	bandAverages(dib, width / 8, width * 3 / 8, lr, lg, lb);
-	bandAverages(dib, width * 5 / 8, width * 7 / 8, rr, rg, rb);
-	const double floor = type == FIT_RGB16 ? 256.0 : 16.0;
-	note("%s: left band R/G/B = %.0f/%.0f/%.0f, right band R/G/B = %.0f/%.0f/%.0f", what, lr, lg, lb, rr, rg, rb);
-	if (lr < floor || rb < floor) return fail("%s: processed image is (near) black", what);
-	if (!(lr > 1.5 * lb) || !(rb > 1.5 * rr)) {
-		return fail("%s: red/blue halves of the mosaic were not reproduced", what);
-	}
-	return true;
-}
-
-bool checkUnprocessedRaw(FIBITMAP *dib, const char *what) {
-	if (!FreeImage_HasPixels(dib) || FreeImage_GetImageType(dib) != FIT_UINT16
-		|| FreeImage_GetWidth(dib) != kRawWidth || FreeImage_GetHeight(dib) != kRawHeight) {
-		return fail("%s: expected a %ux%u FIT_UINT16 Bayer image", what, kRawWidth, kRawHeight);
-	}
-	for (unsigned y = 0; y < kRawHeight; ++y) {
-		// file row y is stored bottom-up
-		const WORD *line = (const WORD *)FreeImage_GetScanLine(dib, kRawHeight - 1 - y);
-		for (unsigned x = 0; x < kRawWidth; ++x) {
-			if (line[x] != rawSample(x, y)) {
-				return fail("%s: Bayer sample %u,%u = %u, expected %u", what, x, y, line[x], rawSample(x, y));
-			}
-		}
-	}
-	FITAG *tag = NULL;
-	if (!FreeImage_GetMetadata(FIMD_COMMENTS, dib, "Raw.BayerPattern", &tag) || !tag
-		|| strcmp((const char *)FreeImage_GetTagValue(tag), "RGGBRGGBRGGBRGGB") != 0) {
-		return fail("%s: Raw.BayerPattern metadata is missing or not RGGB", what);
-	}
-	const char *frame[] = {"Raw.Frame.Width", "64", "Raw.Frame.Height", "48"};
-	for (int i = 0; i < 4; i += 2) {
-		tag = NULL;
-		if (!FreeImage_GetMetadata(FIMD_COMMENTS, dib, frame[i], &tag) || !tag
-			|| strcmp((const char *)FreeImage_GetTagValue(tag), frame[i + 1]) != 0) {
-			return fail("%s: %s metadata is missing or not %s", what, frame[i], frame[i + 1]);
-		}
-	}
-	return true;
-}
-
-bool runRAW(int variant) {
-	bool passed = true;
-	const EntryPoint entries[] = {ViaFile, ViaMemory};
-	switch (variant) {
-		case FMT_RAW_DNG_MODES: {
-			const Bytes dng = buildDNG(DNG_VALID);
-			const struct {
-				int flags; const char *name; FREE_IMAGE_TYPE type; unsigned bpp; unsigned width, height;
-			} modes[] = {
-				{RAW_DEFAULT, "RAW_DEFAULT", FIT_RGB16, 48, kRawWidth, kRawHeight},
-				{RAW_DISPLAY, "RAW_DISPLAY", FIT_BITMAP, 24, kRawWidth, kRawHeight},
-				{RAW_HALFSIZE, "RAW_HALFSIZE", FIT_RGB16, 48, kRawWidth / 2, kRawHeight / 2},
-				{RAW_HALFSIZE | RAW_DISPLAY, "RAW_HALFSIZE|RAW_DISPLAY", FIT_BITMAP, 24, kRawWidth / 2, kRawHeight / 2},
-				// no embedded preview: falls back to the 8-bit processed image
-				{RAW_PREVIEW, "RAW_PREVIEW (no preview)", FIT_BITMAP, 24, kRawWidth, kRawHeight},
-				{RAW_UNPROCESSED, "RAW_UNPROCESSED", FIT_UINT16, 16, kRawWidth, kRawHeight},
-				{FIF_LOAD_NOPIXELS, "FIF_LOAD_NOPIXELS", FIT_RGB16, 48, kRawWidth, kRawHeight},
-			};
-			for (size_t m = 0; m < sizeof(modes) / sizeof(modes[0]); ++m) {
-				for (size_t e = 0; e < 2; ++e) {
-					char what[160];
-					snprintf(what, sizeof(what), "DNG %s [%s]", modes[m].name, entryName(entries[e]));
-					FREE_IMAGE_FORMAT detected;
-					FIBITMAP *dib = decode(FIF_RAW, dng, modes[m].flags, entries[e], detected);
-					if (detected != FIF_RAW) passed = fail("%s: autodetection returned %s, expected RAW", what, fifName(detected));
-					if (!dib) {
-						passed = fail("%s: load returned NULL", what);
-						continue;
-					}
-					bool ok;
-					if (modes[m].flags == FIF_LOAD_NOPIXELS) {
-						ok = !FreeImage_HasPixels(dib) && FreeImage_GetImageType(dib) == FIT_RGB16
-							&& FreeImage_GetWidth(dib) == kRawWidth && FreeImage_GetHeight(dib) == kRawHeight;
-						if (!ok) fail("%s: header-only load did not report a %ux%u RGB16 header", what, kRawWidth, kRawHeight);
-					} else if (modes[m].flags == RAW_UNPROCESSED) {
-						ok = checkUnprocessedRaw(dib, what);
-					} else {
-						ok = checkProcessedRaw(dib, modes[m].type, modes[m].bpp, modes[m].width, modes[m].height, what);
-					}
-					if (ok) note("%s: OK", what);
-					passed = ok && passed;
-					FreeImage_Unload(dib);
-				}
-			}
-			return passed;
-		}
-		case FMT_RAW_DNG_MALFORMED: {
-			passed = expectDecodeOrReject(FIF_RAW, buildDNG(DNG_TRUNCATED_PIXELS), RAW_DEFAULT,
-				"DNG truncated strip RAW_DEFAULT", kRawWidth, kRawHeight) && passed;
-			passed = expectDecodeOrReject(FIF_RAW, buildDNG(DNG_TRUNCATED_PIXELS), RAW_UNPROCESSED,
-				"DNG truncated strip RAW_UNPROCESSED", kRawWidth, kRawHeight) && passed;
-			const Bytes zero = buildDNG(DNG_ZERO_WIDTH);
-			passed = expectLoadRejected(FIF_RAW, zero, RAW_DEFAULT, "DNG zero width") && passed;
-			for (size_t e = 0; e < 2; ++e) {
-				FREE_IMAGE_FORMAT detected;
-				FIBITMAP *dib = decode(FIF_RAW, zero, FIF_LOAD_NOPIXELS, entries[e], detected);
-				if (detected == FIF_RAW) passed = fail("DNG zero width [%s]: autodetected as RAW", entryName(entries[e]));
-				if (dib) passed = fail("DNG zero width [%s]: header-only load succeeded", entryName(entries[e]));
-				FreeImage_Unload(dib);
-			}
-			Bytes garbage(4096);
-			for (size_t i = 0; i < garbage.size(); ++i) garbage[i] = (BYTE)mix((unsigned)i, 3, 5, 7);
-			passed = expectLoadRejected(FIF_RAW, garbage, RAW_DEFAULT, "RAW random bytes") && passed;
-			return passed;
-		}
-	}
-	return fail("unknown RAW variant %d", variant);
 }
 
 // --------------------------------------------------------------------------
@@ -1415,6 +1173,7 @@ bool verifyMultipage(FREE_IMAGE_FORMAT fif, const std::string &path, const std::
 
 	Bytes bytes;
 	if (!readFile(path, bytes) || bytes.empty()) return fail("%s: cannot read the written file", what);
+	saveFuzzSeed(fif, &bytes[0], bytes.size());
 	FIMEMORY *memory = FreeImage_OpenMemory(&bytes[0], (DWORD)bytes.size());
 	snprintf(label, sizeof(label), "%s [memory]", what);
 	if (FreeImage_GetFileTypeFromMemory(memory) != fif) passed = fail("%s: memory autodetection failed", label);
@@ -2412,37 +2171,6 @@ bool runJNG(int) {
 	return passed;
 }
 
-bool runJXR(int variant) {
-	bool passed = true;
-	char label[96];
-	switch (variant) {
-		case FMT_JXR_LOSSLESS: {
-			const ImageSpec specs[] = {
-				{FIT_BITMAP, 8, false, "8-bit grey"},
-				{FIT_BITMAP, 24, false, "24-bit"}, {FIT_BITMAP, 32, false, "32-bit"},
-				{FIT_UINT16, 16, false, "UINT16"}, {FIT_RGB16, 48, false, "RGB16"}, {FIT_RGBA16, 64, false, "RGBA16"},
-				{FIT_FLOAT, 32, false, "FLOAT"}, {FIT_RGBF, 96, false, "RGBF"}, {FIT_RGBAF, 128, false, "RGBAF"},
-			};
-			for (size_t s = 0; s < sizeof(specs) / sizeof(specs[0]); ++s) {
-				FIBITMAP *source = makeImage(specs[s].type, 37, 23, specs[s].bpp, 800 + (unsigned)s);
-				snprintf(label, sizeof(label), "JXR %s lossless", specs[s].name);
-				passed = roundTrip(source, FIF_JXR, JXR_LOSSLESS, 0, label, compareExact, NULL) && passed;
-				FreeImage_Unload(source);
-			}
-			return passed;
-		}
-		case FMT_JXR_LOSSY: {
-			const ByteTolerance tolerance = {48, 6.0};
-			FIBITMAP *rgb = makeNoisyGradient(128, 96, 24, 820);
-			passed = roundTrip(rgb, FIF_JXR, JXR_DEFAULT, 0, "JXR 24-bit default", compareBytesTolerant, &tolerance) && passed;
-			passed = roundTrip(rgb, FIF_JXR, JXR_DEFAULT | JXR_PROGRESSIVE, 0, "JXR 24-bit progressive", compareBytesTolerant, &tolerance) && passed;
-			FreeImage_Unload(rgb);
-			return passed;
-		}
-	}
-	return fail("unknown JXR variant %d", variant);
-}
-
 bool runPFM(int) {
 	bool passed = true;
 	FIBITMAP *grey = makeImage(FIT_FLOAT, 37, 23, 32, 900);
@@ -2705,236 +2433,6 @@ bool runRealJPEG(int) {
 	return passed;
 }
 
-// --------------------------------------------------------------------------
-// Real-world camera RAW (committed fixture)
-// --------------------------------------------------------------------------
-
-// realworld-canon-eos20d.cr2 (not distributed): lossless-JPEG-compressed CR2 with an
-// embedded 1536x1024 JPEG preview rendered by the camera.
-const char *kRealCR2 = "realworld-canon-eos20d.cr2";
-const unsigned kRealCR2Size = 7489116;
-const unsigned kCR2Width = 3522, kCR2Height = 2348;        // visible area
-const unsigned kCR2RawWidth = 3596, kCR2RawHeight = 2360;  // full sensor
-const unsigned kCR2PreviewWidth = 1536, kCR2PreviewHeight = 1024;
-
-// Luminance on a coarse grid (top-down), for structural comparison between
-// differently rendered versions of the same photo.
-std::vector<double> lumaGrid(FIBITMAP *dib, unsigned columns, unsigned rows) {
-	std::vector<double> grid(columns * rows, 0.0);
-	std::vector<double> count(columns * rows, 0.0);
-	const unsigned width = FreeImage_GetWidth(dib), height = FreeImage_GetHeight(dib);
-	const bool rgb16 = FreeImage_GetImageType(dib) == FIT_RGB16;
-	const unsigned bytes = FreeImage_GetBPP(dib) / 8;
-	for (unsigned y = 0; y < height; ++y) {
-		const BYTE *line = FreeImage_GetScanLine(dib, height - 1 - y);
-		const unsigned gy = y * rows / height;
-		for (unsigned x = 0; x < width; ++x) {
-			double r, g, b;
-			if (rgb16) {
-				const FIRGB16 *p = (const FIRGB16 *)line + x;
-				r = p->red; g = p->green; b = p->blue;
-			} else {
-				const BYTE *p = line + x * bytes;
-				r = p[FI_RGBA_RED]; g = p[FI_RGBA_GREEN]; b = p[FI_RGBA_BLUE];
-			}
-			const unsigned cell = gy * columns + x * columns / width;
-			grid[cell] += 0.299 * r + 0.587 * g + 0.114 * b;
-			count[cell] += 1.0;
-		}
-	}
-	for (size_t i = 0; i < grid.size(); ++i) grid[i] /= count[i] > 0 ? count[i] : 1.0;
-	return grid;
-}
-
-double correlation(const std::vector<double> &a, const std::vector<double> &b) {
-	double ma = 0, mb = 0;
-	for (size_t i = 0; i < a.size(); ++i) { ma += a[i]; mb += b[i]; }
-	ma /= a.size(); mb /= b.size();
-	double sab = 0, saa = 0, sbb = 0;
-	for (size_t i = 0; i < a.size(); ++i) {
-		sab += (a[i] - ma) * (b[i] - mb);
-		saa += (a[i] - ma) * (a[i] - ma);
-		sbb += (b[i] - mb) * (b[i] - mb);
-	}
-	return (saa > 0 && sbb > 0) ? sab / sqrt(saa * sbb) : 0.0;
-}
-
-std::vector<double> flipGridVertically(const std::vector<double> &grid, unsigned columns, unsigned rows) {
-	std::vector<double> flipped(grid.size());
-	for (unsigned y = 0; y < rows; ++y)
-		for (unsigned x = 0; x < columns; ++x) flipped[(rows - 1 - y) * columns + x] = grid[y * columns + x];
-	return flipped;
-}
-
-void channelMeans(FIBITMAP *dib, double means[3]) {
-	FIBITMAP *rgb = FreeImage_GetImageType(dib) == FIT_RGB16 ? FreeImage_ConvertTo24Bits(dib) : FreeImage_Clone(dib);
-	means[0] = means[1] = means[2] = 0;
-	if (!rgb) return;
-	const unsigned bytes = FreeImage_GetBPP(rgb) / 8;
-	for (unsigned y = 0; y < FreeImage_GetHeight(rgb); ++y) {
-		const BYTE *p = FreeImage_GetScanLine(rgb, y);
-		for (unsigned x = 0; x < FreeImage_GetWidth(rgb); ++x, p += bytes) {
-			means[0] += p[FI_RGBA_RED]; means[1] += p[FI_RGBA_GREEN]; means[2] += p[FI_RGBA_BLUE];
-		}
-	}
-	const double n = (double)FreeImage_GetWidth(rgb) * FreeImage_GetHeight(rgb);
-	for (int c = 0; c < 3; ++c) means[c] /= n;
-	FreeImage_Unload(rgb);
-}
-
-// 64-bit FNV-1a over the Bayer samples in file (top-down) order.
-unsigned long long bayerHash(FIBITMAP *dib) {
-	unsigned long long hash = 1469598103934665603ULL;
-	const unsigned height = FreeImage_GetHeight(dib);
-	for (unsigned y = 0; y < height; ++y) {
-		const WORD *line = (const WORD *)FreeImage_GetScanLine(dib, height - 1 - y);
-		for (unsigned x = 0; x < FreeImage_GetWidth(dib); ++x) {
-			hash = (hash ^ (line[x] & 0xFF)) * 1099511628211ULL;
-			hash = (hash ^ (line[x] >> 8)) * 1099511628211ULL;
-		}
-	}
-	return hash;
-}
-
-bool loadRealCR2(Bytes &data) {
-	const std::string path = g_fixtureRoot + "/" + kRealCR2;
-	if (!readFile(path, data) || data.size() != kRealCR2Size) {
-		return fail("fixture %s is missing or not the expected %u bytes", path.c_str(), kRealCR2Size);
-	}
-	return true;
-}
-
-// The camera's own embedded rendering is the independent reference: the
-// LibRaw rendering must have the same structure (grid correlation, which a
-// flipped, shifted or garbled decode fails) and the same dominant channel
-// order. Tone and white balance legitimately differ.
-bool checkAgainstPreview(FIBITMAP *dib, const std::vector<double> &previewGrid, const double previewMeans[3], const char *what) {
-	const unsigned columns = 48, rows = 32;
-	const std::vector<double> grid = lumaGrid(dib, columns, rows);
-	const double direct = correlation(grid, previewGrid);
-	const double flipped = correlation(flipGridVertically(grid, columns, rows), previewGrid);
-	double means[3];
-	channelMeans(dib, means);
-	note("%s: grid correlation with camera preview %.4f (vertically flipped %.4f), RGB means %.1f/%.1f/%.1f",
-		what, direct, flipped, means[0], means[1], means[2]);
-	if (direct < 0.95) return fail("%s: rendering does not match the camera preview (correlation %.4f)", what, direct);
-	if (flipped >= direct) return fail("%s: rendering matches the flipped preview better", what);
-	const bool previewOrder = previewMeans[0] > previewMeans[1] && previewMeans[1] > previewMeans[2];
-	const bool order = means[0] > means[1] && means[1] > means[2];
-	if (previewOrder != order) return fail("%s: channel order differs from the camera preview", what);
-	return true;
-}
-
-bool runRealCR2(int variant) {
-	Bytes data;
-	if (!loadRealCR2(data)) return false;
-	bool passed = true;
-	FREE_IMAGE_FORMAT detected;
-	char what[160];
-
-	// The camera preview is needed by the processed variants.
-	FIBITMAP *preview = decode(FIF_RAW, data, RAW_PREVIEW, ViaFile, detected);
-	if (!preview || FreeImage_GetBPP(preview) != 24 || FreeImage_GetWidth(preview) != kCR2PreviewWidth
-		|| FreeImage_GetHeight(preview) != kCR2PreviewHeight) {
-		FreeImage_Unload(preview);
-		return fail("CR2 RAW_PREVIEW: expected the %ux%u 24-bit embedded preview", kCR2PreviewWidth, kCR2PreviewHeight);
-	}
-	const std::vector<double> previewGrid = lumaGrid(preview, 48, 32);
-	double previewMeans[3];
-	channelMeans(preview, previewMeans);
-	FreeImage_Unload(preview);
-
-	switch (variant) {
-		case FMT_RAW_CR2_METADATA: {
-			const EntryPoint entries[] = {ViaFile, ViaMemory};
-			for (size_t e = 0; e < 2; ++e) {
-				snprintf(what, sizeof(what), "CR2 RAW_PREVIEW [%s]", entryName(entries[e]));
-				FIBITMAP *dib = decode(FIF_RAW, data, RAW_PREVIEW, entries[e], detected);
-				if (detected != FIF_RAW) passed = fail("%s: autodetection returned %s", what, fifName(detected));
-				if (!dib || FreeImage_GetWidth(dib) != kCR2PreviewWidth || FreeImage_GetHeight(dib) != kCR2PreviewHeight) {
-					passed = fail("%s: embedded preview not returned", what);
-				} else {
-					const std::string make = tagText(FIMD_EXIF_MAIN, dib, "Make");
-					const std::string model = tagText(FIMD_EXIF_MAIN, dib, "Model");
-					if (make != "Canon" || model.find("20D") == std::string::npos) {
-						passed = fail("%s: Exif Make/Model '%s'/'%s'", what, make.c_str(), model.c_str());
-					} else {
-						note("%s: %ux%u preview, Exif %s %s", what, kCR2PreviewWidth, kCR2PreviewHeight, make.c_str(), model.c_str());
-					}
-				}
-				FreeImage_Unload(dib);
-
-				snprintf(what, sizeof(what), "CR2 FIF_LOAD_NOPIXELS [%s]", entryName(entries[e]));
-				dib = decode(FIF_RAW, data, FIF_LOAD_NOPIXELS, entries[e], detected);
-				if (!dib || FreeImage_HasPixels(dib) || FreeImage_GetImageType(dib) != FIT_RGB16
-					|| FreeImage_GetWidth(dib) != kCR2Width || FreeImage_GetHeight(dib) != kCR2Height) {
-					passed = fail("%s: expected a %ux%u RGB16 header without pixels", what, kCR2Width, kCR2Height);
-				} else {
-					note("%s: %ux%u RGB16 header", what, kCR2Width, kCR2Height);
-				}
-				FreeImage_Unload(dib);
-			}
-			return passed;
-		}
-		case FMT_RAW_CR2_UNPROCESSED: {
-			// Lossless-JPEG decompression must reproduce the sensor data
-			// exactly; the hash pins the decoded samples.
-			const unsigned long long kBayerHash = 0xFFDEED2D480B0C8FULL;	// baseline from this fork (LibRaw 0.22.2)
-			const EntryPoint entries[] = {ViaFile, ViaMemory};
-			for (size_t e = 0; e < 2; ++e) {
-				snprintf(what, sizeof(what), "CR2 RAW_UNPROCESSED [%s]", entryName(entries[e]));
-				FIBITMAP *dib = decode(FIF_RAW, data, RAW_UNPROCESSED, entries[e], detected);
-				if (!dib || FreeImage_GetImageType(dib) != FIT_UINT16 || FreeImage_GetWidth(dib) != kCR2RawWidth
-					|| FreeImage_GetHeight(dib) != kCR2RawHeight) {
-					passed = fail("%s: expected a %ux%u FIT_UINT16 Bayer image", what, kCR2RawWidth, kCR2RawHeight);
-					FreeImage_Unload(dib);
-					continue;
-				}
-				const unsigned long long hash = bayerHash(dib);
-				const std::string pattern = tagText(FIMD_COMMENTS, dib, "Raw.BayerPattern");
-				const std::string left = tagText(FIMD_COMMENTS, dib, "Raw.Frame.Left");
-				const std::string top = tagText(FIMD_COMMENTS, dib, "Raw.Frame.Top");
-				const std::string width = tagText(FIMD_COMMENTS, dib, "Raw.Frame.Width");
-				const std::string height = tagText(FIMD_COMMENTS, dib, "Raw.Frame.Height");
-				note("%s: Bayer hash %016llX pattern %s frame %s,%s %sx%s", what, hash, pattern.c_str(),
-					left.c_str(), top.c_str(), width.c_str(), height.c_str());
-				if (hash != kBayerHash) passed = fail("%s: Bayer data hash %016llX, expected %016llX", what, hash, kBayerHash);
-				if (pattern != "RGGBRGGBRGGBRGGB" || left != "74" || top != "12" || width != "3522" || height != "2348") {
-					passed = fail("%s: unexpected Bayer pattern or frame metadata", what);
-				}
-				FreeImage_Unload(dib);
-			}
-			return passed;
-		}
-		case FMT_RAW_CR2_PROCESSED:
-		case FMT_RAW_CR2_PROCESSED_MORE: {
-			// split over two cases so each stays well inside the worker
-			// timeout in Debug builds
-			const struct { int flags; EntryPoint entry; FREE_IMAGE_TYPE type; unsigned bpp, width, height; const char *name; } modes[] = {
-				{RAW_DEFAULT, ViaFile, FIT_RGB16, 48, kCR2Width, kCR2Height, "RAW_DEFAULT [file]"},
-				{RAW_DISPLAY, ViaFile, FIT_BITMAP, 24, kCR2Width, kCR2Height, "RAW_DISPLAY [file]"},
-				{RAW_DEFAULT, ViaMemory, FIT_RGB16, 48, kCR2Width, kCR2Height, "RAW_DEFAULT [memory]"},
-				{RAW_HALFSIZE, ViaFile, FIT_RGB16, 48, kCR2Width / 2, kCR2Height / 2, "RAW_HALFSIZE [file]"},
-			};
-			const size_t first = variant == FMT_RAW_CR2_PROCESSED ? 0 : 2;
-			for (size_t m = first; m < first + 2; ++m) {
-				snprintf(what, sizeof(what), "CR2 %s", modes[m].name);
-				FIBITMAP *dib = decode(FIF_RAW, data, modes[m].flags, modes[m].entry, detected);
-				if (!dib || !FreeImage_HasPixels(dib) || FreeImage_GetImageType(dib) != modes[m].type
-					|| FreeImage_GetBPP(dib) != modes[m].bpp || FreeImage_GetWidth(dib) != modes[m].width
-					|| FreeImage_GetHeight(dib) != modes[m].height) {
-					passed = fail("%s: expected type=%d %ubpp %ux%u", what, modes[m].type, modes[m].bpp, modes[m].width, modes[m].height);
-				} else {
-					passed = checkAgainstPreview(dib, previewGrid, previewMeans, what) && passed;
-				}
-				FreeImage_Unload(dib);
-			}
-			return passed;
-		}
-	}
-	return fail("unknown CR2 variant %d", variant);
-}
-
 } // namespace
 
 void setFormatFixtureRoot(const char *root) {
@@ -2948,10 +2446,6 @@ bool runFormatTest(FREE_IMAGE_FORMAT fif, int variant, const char *id) {
 	}
 	switch (fif) {
 		case FIF_EXR:   return runEXR(variant);
-		case FIF_RAW:
-			return (variant == FMT_RAW_CR2_METADATA || variant == FMT_RAW_CR2_UNPROCESSED
-				|| variant == FMT_RAW_CR2_PROCESSED || variant == FMT_RAW_CR2_PROCESSED_MORE)
-				? runRealCR2(variant) : runRAW(variant);
 		case FIF_J2K:   return runJ2K(variant);
 		case FIF_TARGA: return runTARGA(variant);
 		case FIF_BMP:   return runBMP(variant);
@@ -2960,11 +2454,44 @@ bool runFormatTest(FREE_IMAGE_FORMAT fif, int variant, const char *id) {
 		case FIF_GIF:   return runGIF(variant);
 		case FIF_JP2:   return runJP2(variant);
 		case FIF_JNG:   return runJNG(variant);
-		case FIF_JXR:   return runJXR(variant);
 		case FIF_PFM:   return runPFM(variant);
 		case FIF_PBM:   return runPNM(variant);
 		case FIF_WBMP:  return runWBMP(variant);
 		case FIF_JPEG:  return runRealJPEG(variant);
 		default:        return fail("no format test for %s", fifName(fif));
 	}
+}
+
+// Fuzz seed export. When FREEIMAGE_FUZZ_SEED_DIR is set,
+// each generated input that a FORMAT or HARDEN case decodes is also written to
+// <dir>/<format>/<hash>, as seed corpus for the fuzz targets. Writes nothing
+// otherwise.
+void saveFuzzSeed(FREE_IMAGE_FORMAT fif, const void *data, size_t size) {
+	static const char *root = getenv("FREEIMAGE_FUZZ_SEED_DIR");
+	if (!root || !*root || !data || !size) return;
+	const char *format = FreeImage_GetFormatFromFIF(fif);
+	std::string directory = std::string(root) + "/";
+	for (const char *c = format ? format : "unknown"; *c; ++c) {
+		directory += (char)tolower((unsigned char)*c);
+	}
+#ifdef WIN32
+	CreateDirectoryA(root, NULL);
+	CreateDirectoryA(directory.c_str(), NULL);
+#else
+	mkdir(root, 0777);
+	mkdir(directory.c_str(), 0777);
+#endif
+	// FNV-1a names the file, so identical inputs are written once.
+	unsigned long long hash = 14695981039346656037ULL;
+	const BYTE *bytes = (const BYTE *)data;
+	for (size_t i = 0; i < size; ++i) {
+		hash = (hash ^ bytes[i]) * 1099511628211ULL;
+	}
+	char name[32];
+	snprintf(name, sizeof(name), "/%016llx", hash);
+	const std::string path = directory + name;
+	FILE *output = fopen(path.c_str(), "wb");
+	if (!output) return;
+	fwrite(data, 1, size, output);
+	fclose(output);
 }

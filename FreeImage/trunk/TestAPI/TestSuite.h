@@ -106,7 +106,6 @@ int runCVECommandLine(int argc, char *argv[]);
 // ==========================================================
 enum FormatTestVariant {
 	FMT_EXR_RGBF_HALF, FMT_EXR_RGBF_FLOAT, FMT_EXR_RGBAF, FMT_EXR_FLOAT_Y, FMT_EXR_LOSSY, FMT_EXR_INVALID,
-	FMT_RAW_DNG_MODES, FMT_RAW_DNG_MALFORMED,
 	FMT_J2K_LOSSLESS_8BIT, FMT_J2K_LOSSLESS_16BIT, FMT_J2K_LOSSY, FMT_J2K_INVALID,
 	FMT_TGA_TRUECOLOR, FMT_TGA_PALETTE, FMT_TGA_16BIT_TO_24,
 	FMT_BMP_PALETTE, FMT_BMP_TRUECOLOR,
@@ -114,14 +113,15 @@ enum FormatTestVariant {
 	FMT_TIFF_MULTIPAGE_FILE, FMT_TIFF_MULTIPAGE_MEMORY, FMT_TIFF_MULTIPAGE_EDIT,
 	FMT_TIFF_LOSSLESS, FMT_TIFF_BILEVEL, FMT_TIFF_LOSSY, FMT_TIFF_TILED, FMT_TIFF_PLANAR, FMT_TIFF_IPTC,
 	FMT_TIFF_EXIF_ASCII, FMT_TIFF_EXIF_WRITE, FMT_TIFF_GEOTIFF_COUNT, FMT_TIFF_PAGE_INDEX,
-	FMT_GIF_SINGLE, FMT_GIF_MULTIPAGE, FMT_JP2, FMT_JNG, FMT_JXR_LOSSLESS, FMT_JXR_LOSSY,
+	FMT_GIF_SINGLE, FMT_GIF_MULTIPAGE, FMT_JP2, FMT_JNG,
 	FMT_PFM, FMT_PNM, FMT_WBMP,
-	FMT_JPEG_REALWORLD,
-	FMT_RAW_CR2_METADATA, FMT_RAW_CR2_UNPROCESSED, FMT_RAW_CR2_PROCESSED, FMT_RAW_CR2_PROCESSED_MORE
+	FMT_JPEG_REALWORLD
 };
 bool runFormatTest(FREE_IMAGE_FORMAT fif, int variant, const char *id);
 // directory holding committed fixtures used by FORMAT cases (e.g. real-world samples)
 void setFormatFixtureRoot(const char *root);
+// writes a generated input to $FREEIMAGE_FUZZ_SEED_DIR/<format>/ when that is set
+void saveFuzzSeed(FREE_IMAGE_FORMAT fif, const void *data, size_t size);
 
 // Rotation validation (testRotate.cpp), run through the CVE harness
 // (ROTATE-* cases).
